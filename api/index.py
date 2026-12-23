@@ -1,0 +1,1971 @@
+# ==============================================================================
+# [api/index.py]
+# 연세유업 협력업체 방문점검 AX 통합 백엔드 엔진 (별도 Vercel 프로젝트용)
+# - Google Sheets 4개 탭 자동 생성/연동 + Google Drive 업체별 폴더링 업로드
+# - Gemini Vision 사전서류 결함(불일치·기한경과·결재누락) 정밀 판독 & 1차 이력 보존
+# - 담당자 수동 개시형 초기 안내메일 + Vercel Cron 일일 미제출 자동 독촉 + 보완 요청 메일
+# - 현장 모바일 사진 촬영 + AI 종합의견/지적문구 정식화 + 사진 삽입 7시트 .xlsx 보고서 생성
+# - 사후 개선대책(CAR) 협력업체 온라인 회신 연동
+# ==============================================================================
+import base64
+import io
+import json
+import os
+import re
+import smtplib
+import threading
+import time
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr
+from typing import Any, Dict, List, Optional, Tuple
+
+import gspread
+import openpyxl
+from openpyxl.drawing.image import Image as OpenpyxlImage
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from PIL import Image as PilImage
+import requests
+from fastapi import Depends, FastAPI, Header, HTTPException, Request as FastAPIRequest
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2.credentials import Credentials as OAuthCredentials
+from google.oauth2.service_account import Credentials as ServiceAccountCredentials
+from pydantic import BaseModel
+
+try:
+    from api.checklist_config import (
+        AUDIT_SECTIONS,
+        CONDITION_SWITCHES,
+        COVER_PROFILE_FIELDS,
+        GRADE_CRITERIA_TEXT,
+        MASTER_CHECKLIST,
+        PARTNER_TYPES,
+        build_preaudit_ai_prompt,
+        evaluate_audit_grade,
+        get_active_checklist_for_partner,
+    )
+except ImportError:
+    from checklist_config import (
+        AUDIT_SECTIONS,
+        CONDITION_SWITCHES,
+        COVER_PROFILE_FIELDS,
+        GRADE_CRITERIA_TEXT,
+        MASTER_CHECKLIST,
+        PARTNER_TYPES,
+        build_preaudit_ai_prompt,
+        evaluate_audit_grade,
+        get_active_checklist_for_partner,
+    )
+
+# ==============================================================================
+# 0. 기본 상수 · KST 시간 · 시트 탭 스키마 정의
+# ==============================================================================
+app = FastAPI(title="Yonsei Visit Pre-Audit AX API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+KST_TZ = timezone(timedelta(hours=9))
+
+
+def now_kst() -> datetime:
+    return datetime.now(KST_TZ).replace(tzinfo=None)
+
+
+GEMINI_MODEL_VISION = os.environ.get("GEMINI_MODEL_VISION", "gemini-2.5-flash")
+GEMINI_MODEL_TEXT = os.environ.get("GEMINI_MODEL_TEXT", "gemini-2.5-flash")
+DEFAULT_ADMIN_EMAIL = os.environ.get("ADMIN_NOTIFY_EMAIL", "rhkrwjdgur@yonseidairy.com")
+DRIVE_ROOT_FOLDER_NAME = "방문심사_사전서류_DB"
+
+TAB_SCHEDULE = "방문일정_마스터"
+TAB_DOC_LOGS = "사전서류_상세로그"
+TAB_ONSITE = "현장방문_인터뷰"
+TAB_ITEMS_CFG = "항목마스터_설정"
+
+SCHEDULE_COLS = [
+    "방문ID", "거래처코드", "업체명", "업체유형", "점검목적",
+    "방문예정일", "서류제출기한", "평가자", "담당자이메일", "접속토큰",
+    "드라이브폴더ID", "설비스위치JSON", "제외항목JSON", "표지프로필JSON",
+    "진행상태", "초기안내발송일시", "최근독촉발송일시", "사전알람건수",
+    "자동부적합여부", "종합점수_퍼센트", "최종등급", "종합의견", "생성일시", "수정일시"
+]
+
+DOC_LOG_COLS = [
+    "로그키", "방문ID", "업체명", "영역코드", "항목ID", "항목명", "배점",
+    "제출회차", "파일명", "드라이브파일ID", "드라이브뷰어URL", "이미지직접URL",
+    "AI판정코드", "AI알람배지", "AI점수", "문서확인일자", "AI판독사유", "보고서지적문구",
+    "1차결함이력", "관리자확정점수", "관리자확정지적문구", "감점확정여부",
+    "개선조치내용", "개선완료일", "개선사진파일ID", "개선사진URL", "업로드일시"
+]
+
+ONSITE_COLS = [
+    "현장키", "방문ID", "업체명", "영역코드", "항목ID", "항목명", "배점",
+    "현장득점", "현장간편메모", "보고서정식지적문구", "근거사진파일ID목록", "근거사진URL목록",
+    "개선조치내용", "개선완료일", "개선사진파일ID", "개선사진URL", "점검일시"
+]
+
+ITEMS_CFG_COLS = [
+    "항목ID", "영역코드", "단계(PRE_DOC/ON_SITE)", "번호", "항목명", "배점",
+    "TYPE_A(식품원료OEM)", "TYPE_B(직접부자재)", "TYPE_C(외포장세제)", "TYPE_D(수입유통)",
+    "조건스위치키", "스위치반전여부", "상시필수유형", "업체안내문구", "AI채점체크포인트"
+]
+
+_TOKEN_LOCK = threading.Lock()
+_OAUTH_CACHE: Dict[str, Any] = {"access_token": "", "exp_ts": 0.0}
+_SHEET_WRITE_LOCK = threading.RLock()
+_DRIVE_FOLDER_CACHE: Dict[str, str] = {"root_id": ""}
+_ITEMS_MASTER_CACHE: Dict[str, Any] = {"ts": 0.0, "items": None}
+
+
+# ==============================================================================
+# 1. Google Sheets / Drive 인증 및 공통 재시도 유틸리티
+# ==============================================================================
+def api_call_with_retry(func, *args, **kwargs):
+    for attempt in range(4):
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            msg = str(exc)
+            if any(k in msg for k in ("429", "Quota", "RESOURCE_EXHAUSTED", "500", "503", "SSL", "Connection")):
+                time.sleep(1.3 * (attempt + 1))
+                continue
+            raise
+    return func(*args, **kwargs)
+
+
+def create_google_credentials():
+    raw_cred = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
+    if not raw_cred:
+        raise RuntimeError("환경변수 GOOGLE_CREDENTIALS_JSON 이 설정되지 않았습니다.")
+    info = json.loads(raw_cred)
+    if "refresh_token" in info and "client_id" in info:
+        with _TOKEN_LOCK:
+            now_ts = time.time()
+            if not _OAUTH_CACHE["access_token"] or now_ts >= _OAUTH_CACHE["exp_ts"]:
+                seed = OAuthCredentials(
+                    token=None,
+                    refresh_token=info["refresh_token"],
+                    token_uri=info.get("token_uri", "https://oauth2.googleapis.com/token"),
+                    client_id=info["client_id"],
+                    client_secret=info["client_secret"],
+                )
+                seed.refresh(GoogleAuthRequest())
+                _OAUTH_CACHE["access_token"] = seed.token
+                _OAUTH_CACHE["exp_ts"] = now_ts + 2400.0
+            tok = _OAUTH_CACHE["access_token"]
+        return OAuthCredentials(
+            token=tok,
+            refresh_token=info["refresh_token"],
+            token_uri=info.get("token_uri", "https://oauth2.googleapis.com/token"),
+            client_id=info["client_id"],
+            client_secret=info["client_secret"],
+        )
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    return ServiceAccountCredentials.from_service_account_info(info, scopes=scopes)
+
+
+def get_drive_bearer_token() -> str:
+    creds = create_google_credentials()
+    if not getattr(creds, "token", None) or not getattr(creds, "valid", True):
+        creds.refresh(GoogleAuthRequest())
+    return str(creds.token)
+
+
+def open_visit_spreadsheet():
+    raw_id = os.environ.get("VISIT_AUDIT_SHEET_ID", "").strip()
+    if not raw_id:
+        raise HTTPException(status_code=500, detail="환경변수 VISIT_AUDIT_SHEET_ID 가 설정되지 않았습니다.")
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9\-_]+)", raw_id)
+    sheet_id = m.group(1) if m else raw_id
+    creds = create_google_credentials()
+    client = gspread.authorize(creds)
+    return api_call_with_retry(client.open_by_key, sheet_id)
+
+
+def safe_ws_update(ws, matrix: List[List[Any]], range_name: str = "A1"):
+    try:
+        api_call_with_retry(ws.update, values=matrix, range_name=range_name, value_input_option="USER_ENTERED")
+    except TypeError:
+        api_call_with_retry(ws.update, range_name, matrix, value_input_option="USER_ENTERED")
+
+
+def ensure_all_tabs_initialized(sh) -> Dict[str, Any]:
+    ws_list = api_call_with_retry(sh.worksheets)
+    by_title = {w.title.strip(): w for w in ws_list}
+
+    def _get_or_create(title: str, headers: List[str], rows_n: int = 1000):
+        if title in by_title:
+            ws = by_title[title]
+            first_r = api_call_with_retry(ws.row_values, 1)
+            if not first_r:
+                safe_ws_update(ws, [headers])
+            elif len(first_r) < len(headers):
+                if ws.col_count < len(headers) + 1:
+                    api_call_with_retry(ws.add_cols, len(headers) + 2 - ws.col_count)
+                merged_h = first_r + [h for h in headers if h not in first_r]
+                safe_ws_update(ws, [merged_h])
+            return ws
+        ws = api_call_with_retry(sh.add_worksheet, title=title, rows=rows_n, cols=len(headers) + 2)
+        safe_ws_update(ws, [headers])
+        by_title[title] = ws
+        return ws
+
+    ws_sched = _get_or_create(TAB_SCHEDULE, SCHEDULE_COLS, 600)
+    ws_docs = _get_or_create(TAB_DOC_LOGS, DOC_LOG_COLS, 3000)
+    ws_site = _get_or_create(TAB_ONSITE, ONSITE_COLS, 1500)
+
+    if TAB_ITEMS_CFG not in by_title:
+        ws_cfg = _get_or_create(TAB_ITEMS_CFG, ITEMS_CFG_COLS, 200)
+        seed_rows = [ITEMS_CFG_COLS]
+        for it in MASTER_CHECKLIST:
+            t_set = set(it.get("types", []))
+            seed_rows.append([
+                it["id"],
+                it["section"],
+                it["stage"],
+                str(it["no"]),
+                it["title"],
+                str(it["weight"]),
+                "Y" if "TYPE_A" in t_set else "N",
+                "Y" if "TYPE_B" in t_set else "N",
+                "Y" if "TYPE_C" in t_set else "N",
+                "Y" if "TYPE_D" in t_set else "N",
+                it.get("switch_key", ""),
+                "Y" if it.get("reverse_switch") else "N",
+                ",".join(it.get("always_on_types", [])),
+                it.get("guide", ""),
+                it.get("ai_criteria", ""),
+            ])
+        safe_ws_update(ws_cfg, seed_rows)
+    else:
+        ws_cfg = by_title[TAB_ITEMS_CFG]
+
+    return {"sched": ws_sched, "docs": ws_docs, "site": ws_site, "cfg": ws_cfg}
+
+
+def rows_to_records(rows: List[List[Any]]) -> List[Dict[str, str]]:
+    if not rows or len(rows) < 2:
+        return []
+    hdr = [str(h).strip() for h in rows[0]]
+    out: List[Dict[str, str]] = []
+    for r in rows[1:]:
+        if not any(str(x).strip() for x in r):
+            continue
+        padded = [str(x).strip() for x in r] + [""] * max(0, len(hdr) - len(r))
+        out.append(dict(zip(hdr, padded[:len(hdr)])))
+    return out
+
+
+def save_records_to_ws(ws, cols: List[str], records: List[Dict[str, Any]], prev_row_cnt: int = 0):
+    matrix: List[List[str]] = [cols]
+    for rec in records:
+        matrix.append([str(rec.get(c, "")) if rec.get(c) is not None else "" for c in cols])
+    if ws.row_count < len(matrix) + 10:
+        api_call_with_retry(ws.add_rows, max(200, len(matrix) + 50 - ws.row_count))
+    if prev_row_cnt > len(matrix):
+        pad = [[""] * len(cols) for _ in range(prev_row_cnt - len(matrix))]
+        safe_ws_update(ws, matrix + pad)
+    else:
+        safe_ws_update(ws, matrix)
+
+
+def load_custom_master_checklist(sh, force: bool = False) -> List[Dict[str, Any]]:
+    now_ts = time.time()
+    if not force and _ITEMS_MASTER_CACHE["items"] is not None and (now_ts - _ITEMS_MASTER_CACHE["ts"] < 600.0):
+        return _ITEMS_MASTER_CACHE["items"]
+
+    tabs = ensure_all_tabs_initialized(sh)
+    raw_rows = api_call_with_retry(tabs["cfg"].get_all_values)
+    recs = rows_to_records(raw_rows)
+    if not recs:
+        return MASTER_CHECKLIST
+
+    default_by_id = {x["id"]: x for x in MASTER_CHECKLIST}
+    loaded: List[Dict[str, Any]] = []
+    for r in recs:
+        iid = r.get("항목ID", "").strip()
+        if not iid:
+            continue
+        types_list = []
+        if r.get("TYPE_A(식품원료OEM)", "N").upper() == "Y":
+            types_list.append("TYPE_A")
+        if r.get("TYPE_B(직접부자재)", "N").upper() == "Y":
+            types_list.append("TYPE_B")
+        if r.get("TYPE_C(외포장세제)", "N").upper() == "Y":
+            types_list.append("TYPE_C")
+        if r.get("TYPE_D(수입유통)", "N").upper() == "Y":
+            types_list.append("TYPE_D")
+
+        always_on = [x.strip() for x in r.get("상시필수유형", "").split(",") if x.strip()]
+        base_def = default_by_id.get(iid, {})
+        try:
+            w_int = int(float(r.get("배점", "10") or 10))
+        except ValueError:
+            w_int = 10
+        try:
+            no_int = int(float(r.get("번호", "1") or 1))
+        except ValueError:
+            no_int = 1
+
+        loaded.append({
+            "id": iid,
+            "section": r.get("영역코드", "SEC1").strip() or "SEC1",
+            "stage": r.get("단계(PRE_DOC/ON_SITE)", "PRE_DOC").strip() or "PRE_DOC",
+            "no": no_int,
+            "title": r.get("항목명", "").strip() or base_def.get("title", iid),
+            "weight": w_int,
+            "types": types_list,
+            "switch_key": r.get("조건스위치키", "").strip(),
+            "reverse_switch": r.get("스위치반전여부", "N").strip().upper() == "Y",
+            "always_on_types": always_on,
+            "guide": r.get("업체안내문구", "").strip() or base_def.get("guide", ""),
+            "ai_criteria": r.get("AI채점체크포인트", "").strip() or base_def.get("ai_criteria", ""),
+            "critical_auto_fail_check": bool(base_def.get("critical_auto_fail_check", False)),
+        })
+
+    if loaded:
+        _ITEMS_MASTER_CACHE["items"] = loaded
+        _ITEMS_MASTER_CACHE["ts"] = now_ts
+        return loaded
+    return MASTER_CHECKLIST
+
+
+# ==============================================================================
+# 2. 관리자 인증 & Google Drive 폴더 생성 / 파일 업로드 / 이미지 다운로드
+# ==============================================================================
+def verify_admin_pw(x_admin_password: Optional[str] = Header(default=None)):
+    expected = os.environ.get("ADMIN_PASSWORD", "2082").strip()
+    if not x_admin_password or x_admin_password.strip() != expected:
+        raise HTTPException(status_code=401, detail="관리자 비밀번호가 일치하지 않습니다.")
+    return True
+
+
+def ensure_drive_folder(folder_name: str, parent_id: str = "") -> str:
+    token = get_drive_bearer_token()
+    headers = {"Authorization": f"Bearer {token}"}
+    safe_q_name = folder_name.replace("'", "\\'")
+    q_parts = [
+        "mimeType='application/vnd.google-apps.folder'",
+        f"name='{safe_q_name}'",
+        "trashed=false",
+    ]
+    if parent_id:
+        q_parts.append(f"'{parent_id}' in parents")
+
+    r_search = requests.get(
+        "https://www.googleapis.com/drive/v3/files",
+        headers=headers,
+        params={"q": " and ".join(q_parts), "fields": "files(id,name)", "pageSize": 5, "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"},
+        timeout=12,
+    )
+    if r_search.status_code == 200:
+        files = (r_search.json() or {}).get("files") or []
+        if files and files[0].get("id"):
+            return str(files[0]["id"]).strip()
+
+    meta: Dict[str, Any] = {"name": folder_name, "mimeType": "application/vnd.google-apps.folder"}
+    if parent_id:
+        meta["parents"] = [parent_id]
+
+    r_create = requests.post(
+        "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id",
+        headers={**headers, "Content-Type": "application/json"},
+        json=meta,
+        timeout=12,
+    )
+    if r_create.status_code not in (200, 201):
+        raise RuntimeError(f"Drive 폴더 생성 실패 (HTTP {r_create.status_code}): {r_create.text[:180]}")
+    return str((r_create.json() or {}).get("id") or "").strip()
+
+
+def ensure_partner_visit_drive_folder(visit_date: str, company_name: str, vendor_code: str = "") -> str:
+    env_root = os.environ.get("DRIVE_ROOT_FOLDER_ID", "").strip()
+    if env_root:
+        root_id = env_root
+    elif _DRIVE_FOLDER_CACHE.get("root_id"):
+        root_id = _DRIVE_FOLDER_CACHE["root_id"]
+    else:
+        root_id = ensure_drive_folder(DRIVE_ROOT_FOLDER_NAME)
+        _DRIVE_FOLDER_CACHE["root_id"] = root_id
+
+    clean_comp = re.sub(r'[\\/:*?"<>|]+', "_", company_name.strip())
+    clean_dt = re.sub(r"[^0-9]", "", visit_date or now_kst().strftime("%Y%m%d"))[:8] or now_kst().strftime("%Y%m%d")
+    code_sfx = f"_{vendor_code.strip()}" if vendor_code and vendor_code.strip() else ""
+    sub_name = f"{clean_dt}_{clean_comp}{code_sfx}"
+    return ensure_drive_folder(sub_name, parent_id=root_id)
+
+
+def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, folder_id: str) -> Dict[str, str]:
+    token = get_drive_bearer_token()
+    meta: Dict[str, Any] = {"name": file_name}
+    if folder_id:
+        meta["parents"] = [folder_id]
+
+    boundary = f"yonsei_visit_{uuid.uuid4().hex}"
+    body = (
+        f"--{boundary}\r\n"
+        f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+        f"{json.dumps(meta, ensure_ascii=False)}\r\n"
+        f"--{boundary}\r\n"
+        f"Content-Type: {mime_type or 'application/octet-stream'}\r\n\r\n"
+    ).encode("utf-8") + raw_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    resp = requests.post(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": f"multipart/related; boundary={boundary}",
+        },
+        data=body,
+        timeout=25,
+    )
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f"Drive 파일 업로드 실패 (HTTP {resp.status_code}): {resp.text[:200]}")
+
+    rj = resp.json() or {}
+    fid = str(rj.get("id") or "").strip()
+    try:
+        requests.post(
+            f"https://www.googleapis.com/drive/v3/files/{fid}/permissions?supportsAllDrives=true",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"role": "reader", "type": "anyone"},
+            timeout=6,
+        )
+    except Exception:
+        pass
+
+    return {
+        "file_id": fid,
+        "view_url": str(rj.get("webViewLink") or f"https://drive.google.com/file/d/{fid}/view?usp=drivesdk"),
+        "direct_url": f"https://lh3.googleusercontent.com/d/{fid}=w1600",
+    }
+
+
+def download_drive_file_bytes(file_id: str) -> Optional[bytes]:
+    if not file_id:
+        return None
+    try:
+        token = get_drive_bearer_token()
+        r = requests.get(
+            f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15,
+        )
+        if r.status_code == 200 and r.content:
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
+# ==============================================================================
+# 3. Gemini AI 호출 엔진 (사전서류 비전 판독 + 현장메모 보고서 정식 문장화)
+# ==============================================================================
+def analyze_uploaded_files_with_gemini(prompt_text: str, files_payload: List[Tuple[bytes, str]]) -> Dict[str, Any]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {
+            "status_code": "WARN_PARTIAL",
+            "alert_badge": "육안확인필요",
+            "earned_score": 0,
+            "max_score": 10,
+            "detected_doc_date": "미확인",
+            "summary_reason": "GEMINI_API_KEY 미설정으로 자동 채점이 보류되었습니다. 담당자 육안 확인이 필요합니다.",
+            "audit_deduction_note": "",
+        }
+
+    parts: List[Dict[str, Any]] = [{"text": prompt_text}]
+    for raw_b, mime_t in files_payload:
+        eff_mime = mime_t or "image/jpeg"
+        if eff_mime.startswith("image/") or eff_mime == "application/pdf":
+            parts.append({
+                "inline_data": {
+                    "mime_type": eff_mime,
+                    "data": base64.b64encode(raw_b).decode("ascii"),
+                }
+            })
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_VISION}:generateContent?key={api_key}"
+    resp = requests.post(
+        url,
+        json={
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        },
+        timeout=35,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Gemini API 호출 오류 (HTTP {resp.status_code}): {resp.text[:180]}")
+
+    cands = (resp.json() or {}).get("candidates") or []
+    raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
+    return json.loads(cleaned)
+
+
+def polish_audit_summary_with_gemini(
+    company_name: str,
+    supplied_items: str,
+    doc_deductions: List[Dict[str, str]],
+    onsite_notes: List[Dict[str, str]],
+    interview_memo: str,
+) -> Dict[str, Any]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    input_pack = {
+        "company_name": company_name,
+        "supplied_items": supplied_items,
+        "pre_doc_issues": doc_deductions,
+        "onsite_memos": onsite_notes,
+        "interview_memo": interview_memo,
+    }
+    if not api_key:
+        lines = []
+        idx = 1
+        if interview_memo.strip():
+            lines.append(f"{idx}. {interview_memo.strip()}")
+            idx += 1
+        for o in onsite_notes:
+            if o.get("memo"):
+                lines.append(f"{idx}. [{o.get('title', '')}] {o['memo']}")
+                idx += 1
+        for d in doc_deductions:
+            if d.get("note"):
+                lines.append(f"{idx}. [사전서류] {d['note']}")
+                idx += 1
+        return {"overall_opinion": "\n".join(lines), "polished_onsite": {}}
+
+    prompt = (
+        "당신은 연세유업 아산공장 식품안전팀 심사원입니다. 아래 현장 간편 메모, 인터뷰 메모, 사전서류 미비 내역을 바탕으로 "
+        "1) 각 현장 간편 메모를 방문점검 보고서의 '개선요청' 란에 들어갈 정중한 개조식 지적 문구로 다듬고, "
+        "2) 전자결재 기안문('심사결과보고서' 표지 하단)의 '종합의견' 란에 들어갈 1~7번 번호 매긴 개조식 요약문을 작성하십시오.\n"
+        "팩트만 기재하고 입력되지 않은 수치나 사실을 절대 창작하지 마십시오.\n"
+        "반드시 아래 순수 JSON 형식으로만 반환하십시오:\n"
+        '{"polished_onsite": {"항목ID": "정식 개선요청 문구", ...}, "overall_opinion": "1. ...\\n2. ...\\n3. ..."}\n\n'
+        f"[입력 데이터]\n{json.dumps(input_pack, ensure_ascii=False)}"
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_TEXT}:generateContent?key={api_key}"
+    try:
+        resp = requests.post(
+            url,
+            json={
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.15, "responseMimeType": "application/json"},
+            },
+            timeout=25,
+        )
+        if resp.status_code == 200:
+            cands = (resp.json() or {}).get("candidates") or []
+            raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        pass
+    return {"overall_opinion": interview_memo, "polished_onsite": {}}
+
+
+# ==============================================================================
+# 4. 이메일 발송 엔진 (SMTP 직접 발송 + GAS 웹앱 폴백)
+# ==============================================================================
+def send_system_email(to_emails_csv: str, subject: str, html_body: str) -> Tuple[bool, str]:
+    recipients = [e.strip() for e in re.split(r"[,;]+", str(to_emails_csv or "")) if e.strip() and "@" in e]
+    if not recipients:
+        return False, "수신자 이메일 주소가 없습니다."
+
+    smtp_user = (os.environ.get("SMTP_EMAIL") or os.environ.get("PATIENT_TRACE_SMTP_USER") or "").strip()
+    smtp_pass = (os.environ.get("SMTP_PASSWORD") or os.environ.get("PATIENT_TRACE_SMTP_PASS") or "").strip()
+    smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip()
+    smtp_port = int(os.environ.get("SMTP_PORT", "587") or "587")
+
+    if smtp_user and smtp_pass:
+        try:
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = subject
+            msg["From"] = formataddr(("연세유업 식품안전팀", smtp_user))
+            msg["To"] = ", ".join(recipients)
+            msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.sendmail(smtp_user, recipients, msg.as_string())
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_pass)
+                    server.sendmail(smtp_user, recipients, msg.as_string())
+            return True, f"SMTP 발송 성공 ({len(recipients)}명)"
+        except Exception as exc:
+            smtp_err = str(exc)
+    else:
+        smtp_err = "SMTP 환경변수 미설정"
+
+    gas_url = (os.environ.get("GAS_MAIL_WEBHOOK_URL") or os.environ.get("PATIENT_TRACE_GAS_URL") or "").strip()
+    if gas_url:
+        try:
+            r = requests.post(
+                gas_url,
+                json={"action": "send_email", "to": ",".join(recipients), "subject": subject, "html_body": html_body},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                return True, "GAS 웹앱 발송 성공"
+        except Exception as g_exc:
+            return False, f"{smtp_err} / GAS 오류: {g_exc}"
+
+    return False, smtp_err
+
+
+# ==============================================================================
+# 5. 6대 영역(부자재 5대 영역) 100% 환산 점수 및 종합 등급 자동 계산기
+# ==============================================================================
+def compute_visit_scorecard(
+    sched_rec: Dict[str, str],
+    doc_logs: List[Dict[str, str]],
+    onsite_logs: List[Dict[str, str]],
+    custom_master: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    p_type = sched_rec.get("업체유형", "TYPE_A") or "TYPE_A"
+    try:
+        switches = json.loads(sched_rec.get("설비스위치JSON") or "{}")
+    except Exception:
+        switches = {}
+    try:
+        excl_ids = json.loads(sched_rec.get("제외항목JSON") or "[]")
+    except Exception:
+        excl_ids = []
+
+    active_items = get_active_checklist_for_partner(p_type, switches, excl_ids, custom_master)
+    active_secs = PARTNER_TYPES.get(p_type, PARTNER_TYPES["TYPE_A"])["active_sections"]
+
+    doc_by_id = {r["항목ID"]: r for r in doc_logs if r.get("방문ID") == sched_rec.get("방문ID")}
+    site_by_id = {r["항목ID"]: r for r in onsite_logs if r.get("방문ID") == sched_rec.get("방문ID")}
+
+    section_scores: Dict[str, Optional[float]] = {}
+    section_details: Dict[str, List[Dict[str, Any]]] = {s["code"]: [] for s in AUDIT_SECTIONS}
+    alert_items: List[Dict[str, Any]] = []
+    deduction_items: List[Dict[str, Any]] = []
+
+    for sec in AUDIT_SECTIONS:
+        scode = sec["code"]
+        if scode not in active_secs:
+            section_scores[scode] = None
+            continue
+
+        sec_items = [it for it in active_items if it["section"] == scode]
+        if not sec_items:
+            section_scores[scode] = None
+            continue
+
+        tot_weight = 0.0
+        earned_weight = 0.0
+
+        for it in sec_items:
+            iid = it["id"]
+            w = float(it["weight"])
+            tot_weight += w
+
+            if it["stage"] == "PRE_DOC":
+                d_row = doc_by_id.get(iid)
+                if d_row:
+                    adm_s = d_row.get("관리자확정점수", "").strip()
+                    ai_s = d_row.get("AI점수", "0").strip()
+                    raw_earned = float(adm_s) if adm_s != "" else float(ai_s or 0)
+                    earned = max(0.0, min(w, raw_earned))
+                    st_code = d_row.get("AI판정코드", "")
+                    badge = d_row.get("AI알람배지", "미제출")
+                    note = d_row.get("관리자확정지적문구", "").strip() or d_row.get("보고서지적문구", "").strip()
+                    if st_code in ("ALERT_EXPIRED", "ALERT_MISMATCH", "WARN_PARTIAL") or earned < w:
+                        alert_items.append({
+                            "item_id": iid,
+                            "section": scode,
+                            "title": it["title"],
+                            "badge": badge,
+                            "earned": earned,
+                            "max": w,
+                            "reason": d_row.get("AI판독사유", ""),
+                            "first_defect": d_row.get("1차결함이력", ""),
+                            "deduction_note": note,
+                        })
+                    if earned < w or note:
+                        deduction_items.append({
+                            "section": scode,
+                            "stage": "PRE_DOC",
+                            "item_id": iid,
+                            "title": it["title"],
+                            "earned": earned,
+                            "max": w,
+                            "note": note or d_row.get("AI판독사유", "서류 미비"),
+                            "photo_ids": [d_row["드라이브파일ID"]] if d_row.get("드라이브파일ID") else [],
+                            "car_action": d_row.get("개선조치내용", ""),
+                            "car_date": d_row.get("개선완료일", ""),
+                            "car_photo_url": d_row.get("개선사진URL", ""),
+                        })
+                else:
+                    earned = 0.0
+                    badge = "미제출"
+                    note = f"{it['title']} 사전 증빙서류 미제출"
+                    alert_items.append({
+                        "item_id": iid, "section": scode, "title": it["title"],
+                        "badge": "미제출", "earned": 0, "max": w, "reason": "미제출 상태", "first_defect": "", "deduction_note": note,
+                    })
+
+                earned_weight += earned
+                section_details[scode].append({
+                    "item_id": iid, "no": it["no"], "stage": "PRE_DOC", "title": it["title"],
+                    "guide": it["guide"], "max": w, "earned": earned, "log": d_row or {},
+                })
+
+            else:
+                s_row = site_by_id.get(iid)
+                if s_row and s_row.get("현장득점", "") != "":
+                    earned = max(0.0, min(w, float(s_row["현장득점"])))
+                    note = s_row.get("보고서정식지적문구", "").strip() or s_row.get("현장간편메모", "").strip()
+                    p_ids = [x.strip() for x in (s_row.get("근거사진파일ID목록") or "").split(",") if x.strip()]
+                    if earned < w or note:
+                        deduction_items.append({
+                            "section": scode,
+                            "stage": "ON_SITE",
+                            "item_id": iid,
+                            "title": it["title"],
+                            "earned": earned,
+                            "max": w,
+                            "note": note,
+                            "photo_ids": p_ids,
+                            "car_action": s_row.get("개선조치내용", ""),
+                            "car_date": s_row.get("개선완료일", ""),
+                            "car_photo_url": s_row.get("개선사진URL", ""),
+                        })
+                else:
+                    # 현장 방문 입력 전에는 만점 기준으로 가집계하되 미점검 표시
+                    earned = w
+                earned_weight += earned
+                section_details[scode].append({
+                    "item_id": iid, "no": it["no"], "stage": "ON_SITE", "title": it["title"],
+                    "guide": it["guide"], "max": w, "earned": earned, "log": s_row or {},
+                })
+
+        section_scores[scode] = round((earned_weight / tot_weight) * 100.0, 1) if tot_weight > 0 else None
+
+    valid_pcts = [v for v in section_scores.values() if v is not None]
+    avg_pct = round(sum(valid_pcts) / len(valid_pcts), 1) if valid_pcts else 0.0
+    auto_fail = str(sched_rec.get("자동부적합여부", "N")).upper() == "Y"
+    grade = evaluate_audit_grade(avg_pct, auto_fail=auto_fail)
+
+    pre_items = [it for it in active_items if it["stage"] == "PRE_DOC"]
+    submitted_pre_cnt = sum(1 for it in pre_items if it["id"] in doc_by_id)
+
+    return {
+        "section_scores": section_scores,
+        "avg_pct": avg_pct,
+        "grade": grade,
+        "auto_fail": auto_fail,
+        "pre_total_cnt": len(pre_items),
+        "pre_submitted_cnt": submitted_pre_cnt,
+        "alert_cnt": len(alert_items),
+        "alerts": alert_items,
+        "deductions": deduction_items,
+        "section_details": section_details,
+        "active_items": active_items,
+    }
+
+
+# ==============================================================================
+# 6. 기존 양식 100% 호환 7시트 엑셀(.xlsx) 보고서 자동 생성기 (근거사진 셀 삽입)
+# ==============================================================================
+def build_visit_report_xlsx_bytes(
+    sched_rec: Dict[str, str],
+    scorecard: Dict[str, Any],
+) -> bytes:
+    wb = openpyxl.Workbook()
+    ws_cover = wb.active
+    ws_cover.title = "심사결과보고서"
+
+    thin_side = Side(border_style="thin", color="94A3B8")
+    med_navy = Side(border_style="medium", color="002659")
+    border_all = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    fill_hdr = PatternFill("solid", fgColor="D9E1F2")
+    fill_sub = PatternFill("solid", fgColor="F1F5F9")
+    fill_warn = PatternFill("solid", fgColor="FEF2F2")
+
+    font_title = Font(name="맑은 고딕", size=18, bold=True, color="002659")
+    font_sec = Font(name="맑은 고딕", size=11, bold=True, color="0F172A")
+    font_lbl = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
+    font_val = Font(name="맑은 고딕", size=10, bold=False, color="0F172A")
+    font_score = Font(name="맑은 고딕", size=11, bold=True, color="003378")
+
+    try:
+        profile = json.loads(sched_rec.get("표지프로필JSON") or "{}")
+    except Exception:
+        profile = {}
+
+    # --- [표지] 심사결과보고서 구성 (연세포털 기안 표지와 100% 동일 레이아웃) ---
+    ws_cover.merge_cells("A1:D1")
+    ws_cover["A1"] = "협력업체 방문 점검 보고서"
+    ws_cover["A1"].font = font_title
+    ws_cover["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws_cover.row_dimensions[1].height = 36
+
+    def _style_range(ws, cell_range: str, fill=None, font=None, align=None):
+        for row in ws[cell_range]:
+            for c in row:
+                c.border = border_all
+                if fill:
+                    c.fill = fill
+                if font:
+                    c.font = font
+                if align:
+                    c.alignment = align
+
+    # 1) 점검 현황
+    ws_cover.merge_cells("A3:D3")
+    ws_cover["A3"] = "점검 현황"
+    _style_range(ws_cover, "A3:D3", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover.row_dimensions[3].height = 24
+
+    top_rows = [
+        ("평가일", sched_rec.get("방문예정일", "-"), "평가자", sched_rec.get("평가자", "식품안전팀")),
+        ("협력사명", sched_rec.get("업체명", "-"), "점검 목적", sched_rec.get("점검목적", "정기심사")),
+        ("공장 주소", profile.get("factory_address", "-"), "Tel/Fax", profile.get("tel_fax", "-")),
+        ("대표자명", profile.get("ceo_name", "-"), "Audit 관계자", profile.get("audit_attendees", "-")),
+    ]
+    for idx, (l1, v1, l2, v2) in enumerate(top_rows, start=4):
+        ws_cover.row_dimensions[idx].height = 22
+        ws_cover[f"A{idx}"], ws_cover[f"B{idx}"], ws_cover[f"C{idx}"], ws_cover[f"D{idx}"] = l1, v1, l2, v2
+        _style_range(ws_cover, f"A{idx}:D{idx}", font=font_val, align=Alignment(horizontal="center", vertical="center", wrap_text=True))
+        ws_cover[f"A{idx}"].fill = fill_sub
+        ws_cover[f"C{idx}"].fill = fill_sub
+        ws_cover[f"A{idx}"].font = font_lbl
+        ws_cover[f"C{idx}"].font = font_lbl
+
+    # 2) 점검 결과
+    ws_cover.merge_cells("A9:D9")
+    ws_cover["A9"] = "점검 결과"
+    _style_range(ws_cover, "A9:D9", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover.row_dimensions[9].height = 24
+
+    sec_scores = scorecard["section_scores"]
+
+    def _fmt_sc(code: str) -> str:
+        val = sec_scores.get(code)
+        return f"{val:.0f}%" if val is not None else "-"
+
+    score_grid = [
+        ("법규관리", _fmt_sc("SEC1"), "위생관리", _fmt_sc("SEC4")),
+        ("HACCP", _fmt_sc("SEC2"), "검사관리", _fmt_sc("SEC5")),
+        ("작업장 관리", _fmt_sc("SEC3"), "품질시스템", _fmt_sc("SEC6")),
+    ]
+    for idx, (s1, sv1, s2, sv2) in enumerate(score_grid, start=10):
+        ws_cover.row_dimensions[idx].height = 22
+        ws_cover[f"A{idx}"], ws_cover[f"B{idx}"], ws_cover[f"C{idx}"], ws_cover[f"D{idx}"] = s1, sv1, s2, sv2
+        _style_range(ws_cover, f"A{idx}:D{idx}", font=font_score, align=Alignment(horizontal="center", vertical="center"))
+        ws_cover[f"A{idx}"].fill = fill_sub
+        ws_cover[f"C{idx}"].fill = fill_sub
+        ws_cover[f"A{idx}"].font = font_lbl
+        ws_cover[f"C{idx}"].font = font_lbl
+
+    ws_cover.row_dimensions[13].height = 25
+    ws_cover["A13"] = "종합 점수"
+    ws_cover.merge_cells("B13:D13")
+    grade_disp = "(자동부적합)" if scorecard["auto_fail"] else f"{scorecard['grade']}등급"
+    ws_cover["B13"] = f"{scorecard['avg_pct']:.1f}% ({grade_disp})"
+    _style_range(ws_cover, "A13:D13", font=Font(name="맑은 고딕", size=12, bold=True, color="B91C1C" if scorecard["auto_fail"] else "002659"), align=Alignment(horizontal="center", vertical="center"))
+    ws_cover["A13"].fill = fill_sub
+    ws_cover["A13"].font = font_lbl
+
+    ws_cover.row_dimensions[14].height = 21
+    ws_cover["A14"] = "등급 기준"
+    ws_cover.merge_cells("B14:D14")
+    ws_cover["B14"] = GRADE_CRITERIA_TEXT
+    _style_range(ws_cover, "A14:D14", font=font_val, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover["A14"].fill = fill_sub
+    ws_cover["A14"].font = font_lbl
+
+    # 3) 협력회사 주요 정보
+    ws_cover.merge_cells("A16:D16")
+    ws_cover["A16"] = "협력회사 주요 정보"
+    _style_range(ws_cover, "A16:D16", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover.row_dimensions[16].height = 24
+
+    info_rows = [
+        ("영업현황", profile.get("annual_sales", "-"), "공급 제품", profile.get("supplied_items", "-")),
+        ("납품유형", profile.get("biz_category", "-"), "제품 유형", profile.get("product_type", "-")),
+        ("종업원수", profile.get("employee_count", "-"), "주요 거래처", profile.get("major_clients", "-")),
+        ("담당자명", profile.get("manager_name", "-"), "이메일", profile.get("manager_email", sched_rec.get("담당자이메일", "-"))),
+        ("직책/부서", profile.get("manager_dept", "-"), "연락처(HP)", profile.get("manager_phone", "-")),
+        ("대외인증", profile.get("certifications", "-"), "사용 용수", profile.get("water_source", "-")),
+    ]
+    for idx, (l1, v1, l2, v2) in enumerate(info_rows, start=17):
+        ws_cover.row_dimensions[idx].height = 22
+        ws_cover[f"A{idx}"], ws_cover[f"B{idx}"], ws_cover[f"C{idx}"], ws_cover[f"D{idx}"] = l1, v1, l2, v2
+        _style_range(ws_cover, f"A{idx}:D{idx}", font=font_val, align=Alignment(horizontal="center", vertical="center", wrap_text=True))
+        ws_cover[f"A{idx}"].fill = fill_sub
+        ws_cover[f"C{idx}"].fill = fill_sub
+        ws_cover[f"A{idx}"].font = font_lbl
+        ws_cover[f"C{idx}"].font = font_lbl
+
+    # 4) 종합의견
+    ws_cover.merge_cells("A24:D24")
+    ws_cover["A24"] = "종합의견"
+    _style_range(ws_cover, "A24:D24", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover.row_dimensions[24].height = 24
+
+    ws_cover.merge_cells("A25:D25")
+    opinion_txt = sched_rec.get("종합의견", "").strip()
+    if not opinion_txt:
+        auto_lines = [f"{i}. [{d['title']}] {d['note']}" for i, d in enumerate(scorecard["deductions"], start=1)]
+        opinion_txt = "\n".join(auto_lines) if auto_lines else "1. 사전 제출 서류 및 현장 위생·공정 관리 상태 전반적으로 양호함."
+    ws_cover["A25"] = opinion_txt
+    _style_range(ws_cover, "A25:D25", font=font_val, align=Alignment(horizontal="left", vertical="top", wrap_text=True))
+    ws_cover.row_dimensions[25].height = max(110, 20 * (opinion_txt.count("\n") + 2))
+
+    ws_cover.column_dimensions["A"].width = 18
+    ws_cover.column_dimensions["B"].width = 34
+    ws_cover.column_dimensions["C"].width = 18
+    ws_cover.column_dimensions["D"].width = 36
+
+    # --- [세부 시트 1~6] 영역별 체크리스트 + 지적사항 + 근거사진 자동 삽입 + 개선사항(CAR) ---
+    for sec in AUDIT_SECTIONS:
+        scode = sec["code"]
+        if sec_scores.get(scode) is None:
+            continue
+
+        ws_s = wb.create_sheet(title=sec["sheet_name"])
+        headers_s = ["번호", "구분", "점검 항목", "세부 확인 기준", "배점", "득점", "개선요청 (지적사항)", "근거사진", "개선사항 (업체 회신)", "개선사진"]
+        ws_s.append(headers_s)
+        ws_s.row_dimensions[1].height = 26
+        _style_range(ws_s, "A1:J1", fill=fill_hdr, font=font_lbl, align=Alignment(horizontal="center", vertical="center"))
+
+        col_widths = [7, 11, 26, 38, 8, 8, 36, 26, 34, 26]
+        for ci, w_val in enumerate(col_widths, start=1):
+            ws_s.column_dimensions[get_column_letter(ci)].width = w_val
+
+        sec_items = scorecard["section_details"].get(scode, [])
+        tot_max, tot_earn = 0.0, 0.0
+
+        for r_idx, it in enumerate(sec_items, start=2):
+            log_d = it["log"]
+            tot_max += it["max"]
+            tot_earn += it["earned"]
+            is_pre = it["stage"] == "PRE_DOC"
+
+            if is_pre:
+                req_note = log_d.get("관리자확정지적문구") or log_d.get("보고서지적문구") or ("" if it["earned"] >= it["max"] else log_d.get("AI판독사유", ""))
+                photo_fids = []
+            else:
+                req_note = log_d.get("보고서정식지적문구") or log_d.get("현장간편메모") or ""
+                photo_fids = [x.strip() for x in (log_d.get("근거사진파일ID목록") or "").split(",") if x.strip()]
+
+            car_act = log_d.get("개선조치내용", "")
+            car_dt = log_d.get("개선완료일", "")
+            car_full = f"{car_act}\n(완료일: {car_dt})" if (car_act and car_dt) else car_act
+            car_pfid = log_d.get("개선사진파일ID", "").strip()
+
+            ws_s.append([
+                it["no"],
+                "사전서류" if is_pre else "현장점검",
+                it["title"],
+                it["guide"],
+                it["max"],
+                it["earned"],
+                req_note,
+                "" if photo_fids else ("사전서류 참조" if is_pre and log_d.get("드라이브뷰어URL") else ""),
+                car_full,
+                "",
+            ])
+
+            has_embedded_img = False
+            # 현장 촬영 근거사진 셀(H열) 자동 리사이징 삽입
+            if photo_fids:
+                raw_img = download_drive_file_bytes(photo_fids[0])
+                if raw_img:
+                    try:
+                        pil_im = PilImage.open(io.BytesIO(raw_img)).convert("RGB")
+                        pil_im.thumbnail((220, 155))
+                        img_buf = io.BytesIO()
+                        pil_im.save(img_buf, format="JPEG", quality=82)
+                        img_buf.seek(0)
+                        xl_img = OpenpyxlImage(img_buf)
+                        ws_s.add_image(xl_img, f"H{r_idx}")
+                        has_embedded_img = True
+                    except Exception:
+                        pass
+
+            # 협력업체 개선 회신 사진 셀(J열) 자동 리사이징 삽입
+            if car_pfid:
+                raw_cimg = download_drive_file_bytes(car_pfid)
+                if raw_cimg:
+                    try:
+                        pil_cim = PilImage.open(io.BytesIO(raw_cimg)).convert("RGB")
+                        pil_cim.thumbnail((220, 155))
+                        cimg_buf = io.BytesIO()
+                        pil_cim.save(cimg_buf, format="JPEG", quality=82)
+                        cimg_buf.seek(0)
+                        xl_cimg = OpenpyxlImage(cimg_buf)
+                        ws_s.add_image(xl_cimg, f"J{r_idx}")
+                        has_embedded_img = True
+                    except Exception:
+                        pass
+
+            ws_s.row_dimensions[r_idx].height = 128 if has_embedded_img else max(38, 16 * (max(req_note.count("\n"), it["guide"].count("\n")) + 2))
+            _style_range(ws_s, f"A{r_idx}:J{r_idx}", fill=(fill_warn if it["earned"] < it["max"] else None), font=font_val, align=Alignment(horizontal="left", vertical="center", wrap_text=True))
+            for center_col in ("A", "B", "E", "F"):
+                ws_s[f"{center_col}{r_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+
+        sum_r = len(sec_items) + 2
+        pct_s = round((tot_earn / tot_max) * 100.0, 1) if tot_max > 0 else 0.0
+        ws_s.append(["합계", "", f"영역 환산 점수 : {pct_s:.1f}%", "", tot_max, tot_earn, "", "", "", ""])
+        ws_s.row_dimensions[sum_r].height = 26
+        _style_range(ws_s, f"A{sum_r}:J{sum_r}", fill=fill_sub, font=font_lbl, align=Alignment(horizontal="center", vertical="center"))
+
+    out_stream = io.BytesIO()
+    wb.save(out_stream)
+    return out_stream.getvalue()
+
+
+# ==============================================================================
+# 7. FastAPI 요청 모델 및 엔드포인트 구현
+# ==============================================================================
+class CreateSchedulePayload(BaseModel):
+    vendor_code: Optional[str] = ""
+    company_name: str
+    partner_type: str = "TYPE_A"
+    audit_purpose: str = "정기심사"
+    visit_date: str
+    due_date: str
+    auditor_name: str = "식품안전팀 곽정혁 주임"
+    manager_email: str
+    switches: Dict[str, bool] = {}
+    excluded_item_ids: List[str] = []
+
+
+class UpdateScheduleConfigPayload(BaseModel):
+    visit_id: str
+    partner_type: Optional[str] = None
+    visit_date: Optional[str] = None
+    due_date: Optional[str] = None
+    auditor_name: Optional[str] = None
+    manager_email: Optional[str] = None
+    switches: Optional[Dict[str, bool]] = None
+    excluded_item_ids: Optional[List[str]] = None
+    auto_fail: Optional[bool] = None
+    overall_opinion: Optional[str] = None
+    status: Optional[str] = None
+
+
+class SendMailActionPayload(BaseModel):
+    visit_id: str
+    mail_type: str  # INIT_INVITE | REMIND | SUPPLEMENT_REQ | CAR_REQ
+    custom_message: Optional[str] = ""
+
+
+class PartnerProfileSavePayload(BaseModel):
+    token: str
+    profile: Dict[str, str]
+    switches: Optional[Dict[str, bool]] = None
+
+
+class PartnerDocUploadPayload(BaseModel):
+    token: str
+    item_id: str
+    file_name: str
+    mime_type: str
+    base64_data: str
+
+
+class AdminDocOverridePayload(BaseModel):
+    visit_id: str
+    item_id: str
+    override_score: float
+    override_note: str = ""
+
+
+class OnsiteSavePayload(BaseModel):
+    visit_id: str
+    items: List[Dict[str, Any]]  # [{item_id, earned_score, memo, formal_note, new_photos:[{file_name, mime_type, base64_data}]}]
+    auto_fail: bool = False
+    interview_memo: str = ""
+    run_ai_polish: bool = True
+
+
+class PartnerCarSubmitPayload(BaseModel):
+    token: str
+    item_id: str
+    stage: str  # PRE_DOC | ON_SITE
+    car_action: str
+    car_date: str
+    photo_file_name: Optional[str] = ""
+    photo_mime_type: Optional[str] = ""
+    photo_base64: Optional[str] = ""
+
+
+def _resolve_base_url(req: FastAPIRequest) -> str:
+    env_u = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if env_u:
+        return env_u
+    proto = req.headers.get("x-forwarded-proto", "https").split(",")[0].strip()
+    host = req.headers.get("x-forwarded-host") or req.headers.get("host") or "localhost:8000"
+    return f"{proto}://{host}"
+
+
+@app.get("/api/meta/config")
+def api_get_meta_config():
+    try:
+        sh = open_visit_spreadsheet()
+        custom_master = load_custom_master_checklist(sh, force=False)
+    except Exception:
+        custom_master = MASTER_CHECKLIST
+    return {
+        "ok": True,
+        "sections": AUDIT_SECTIONS,
+        "partner_types": PARTNER_TYPES,
+        "switches": CONDITION_SWITCHES,
+        "cover_fields": COVER_PROFILE_FIELDS,
+        "grade_criteria": GRADE_CRITERIA_TEXT,
+        "master_checklist": custom_master,
+    }
+
+
+@app.get("/api/admin/dashboard")
+def api_admin_dashboard(_adm: bool = Depends(verify_admin_pw)):
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    sched_rows = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+    doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+    site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+
+    enriched_list = []
+    for s in sched_rows:
+        vid = s.get("방문ID", "")
+        if not vid:
+            continue
+        sc = compute_visit_scorecard(s, doc_rows, site_rows, custom_master)
+        try:
+            prof = json.loads(s.get("표지프로필JSON") or "{}")
+        except Exception:
+            prof = {}
+        try:
+            sw = json.loads(s.get("설비스위치JSON") or "{}")
+        except Exception:
+            sw = {}
+        try:
+            excl = json.loads(s.get("제외항목JSON") or "[]")
+        except Exception:
+            excl = []
+
+        enriched_list.append({
+            "schedule": s,
+            "profile": prof,
+            "switches": sw,
+            "excluded_item_ids": excl,
+            "scorecard": sc,
+        })
+
+    enriched_list.sort(key=lambda x: x["schedule"].get("방문예정일", ""), reverse=True)
+    return {"ok": True, "visits": enriched_list}
+
+
+@app.post("/api/admin/schedule/create")
+def api_admin_create_schedule(body: CreateSchedulePayload, _adm: bool = Depends(verify_admin_pw)):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        cur_list = rows_to_records(raw_sched)
+
+        vid = f"V{now_kst().strftime('%y%m%d')}_{uuid.uuid4().hex[:6].upper()}"
+        token = uuid.uuid4().hex
+
+        p_type = body.partner_type if body.partner_type in PARTNER_TYPES else "TYPE_A"
+        default_sw = {
+            k: CONDITION_SWITCHES[k]["default"]
+            for k in PARTNER_TYPES[p_type]["available_switches"]
+        }
+        default_sw.update(body.switches or {})
+
+        folder_id = ""
+        try:
+            folder_id = ensure_partner_visit_drive_folder(body.visit_date, body.company_name, body.vendor_code or "")
+        except Exception:
+            folder_id = ""
+
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        # 핵심 규칙: 생성 직후에는 메일을 자동 발송하지 않고 '안내발송대기' 상태로 세팅하여 담당자가 항목 확인 후 발송 버튼을 누르게 함
+        new_rec = {
+            "방문ID": vid,
+            "거래처코드": (body.vendor_code or "").strip(),
+            "업체명": body.company_name.strip(),
+            "업체유형": p_type,
+            "점검목적": body.audit_purpose.strip() or "정기심사",
+            "방문예정일": body.visit_date.strip(),
+            "서류제출기한": body.due_date.strip(),
+            "평가자": body.auditor_name.strip(),
+            "담당자이메일": body.manager_email.strip(),
+            "접속토큰": token,
+            "드라이브폴더ID": folder_id,
+            "설비스위치JSON": json.dumps(default_sw, ensure_ascii=False),
+            "제외항목JSON": json.dumps(body.excluded_item_ids or [], ensure_ascii=False),
+            "표지프로필JSON": "{}",
+            "진행상태": "안내발송대기",
+            "초기안내발송일시": "",
+            "최근독촉발송일시": "",
+            "사전알람건수": "0",
+            "자동부적합여부": "N",
+            "종합점수_퍼센트": "0",
+            "최종등급": "-",
+            "종합의견": "",
+            "생성일시": now_s,
+            "수정일시": now_s,
+        }
+        cur_list.append(new_rec)
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, cur_list, prev_row_cnt=len(raw_sched))
+        preview_items = get_active_checklist_for_partner(p_type, default_sw, body.excluded_item_ids, custom_master)
+
+    return {
+        "ok": True,
+        "message": f"[{body.company_name}] 방문점검 일정 및 적용 항목({len(preview_items)}개)이 생성되었습니다. 항목을 확인한 뒤 [안내 메일 발송]을 눌러 개시해 주세요.",
+        "visit_id": vid,
+        "token": token,
+        "active_items_preview": preview_items,
+    }
+
+
+@app.post("/api/admin/schedule/update")
+def api_admin_update_schedule(body: UpdateScheduleConfigPayload, _adm: bool = Depends(verify_admin_pw)):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        cur_list = rows_to_records(raw_sched)
+
+        target = next((r for r in cur_list if r.get("방문ID") == body.visit_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
+
+        if body.partner_type and body.partner_type in PARTNER_TYPES:
+            target["업체유형"] = body.partner_type
+        if body.visit_date is not None:
+            target["방문예정일"] = body.visit_date.strip()
+        if body.due_date is not None:
+            target["서류제출기한"] = body.due_date.strip()
+        if body.auditor_name is not None:
+            target["평가자"] = body.auditor_name.strip()
+        if body.manager_email is not None:
+            target["담당자이메일"] = body.manager_email.strip()
+        if body.switches is not None:
+            target["설비스위치JSON"] = json.dumps(body.switches, ensure_ascii=False)
+        if body.excluded_item_ids is not None:
+            target["제외항목JSON"] = json.dumps(body.excluded_item_ids, ensure_ascii=False)
+        if body.auto_fail is not None:
+            target["자동부적합여부"] = "Y" if body.auto_fail else "N"
+        if body.overall_opinion is not None:
+            target["종합의견"] = body.overall_opinion.strip()
+        if body.status is not None and body.status.strip():
+            target["진행상태"] = body.status.strip()
+
+        target["수정일시"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, cur_list, prev_row_cnt=len(raw_sched))
+
+    return {"ok": True, "message": "점검 설정 및 항목 구성이 업데이트되었습니다."}
+
+
+@app.post("/api/admin/send-mail")
+def api_admin_send_mail(body: SendMailActionPayload, req: FastAPIRequest, _adm: bool = Depends(verify_admin_pw)):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
+        doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+        site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+
+        target = next((r for r in sched_list if r.get("방문ID") == body.visit_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
+
+        base_url = _resolve_base_url(req)
+        portal_link = f"{base_url}/?token={target['접속토큰']}"
+        car_link = f"{base_url}/?token={target['접속토큰']}&mode=car"
+        comp_nm = target["업체명"]
+        to_email = target["담당자이메일"]
+        sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+
+        mtype = body.mail_type.upper()
+        if mtype == "INIT_INVITE":
+            pre_items = [it for it in sc["active_items"] if it["stage"] == "PRE_DOC"]
+            li_html = "".join([f"<li style='margin-bottom:4px;'><b>{it['title']}</b> — <span style='color:#475569;'>{it['guide']}</span></li>" for it in pre_items])
+            subject = f"[연세유업 식품안전팀] {comp_nm} 방문점검 사전 확인서류 온라인 등록 안내 (기한: {target['서류제출기한']})"
+            html_body = f"""
+            <div style="font-family:Pretendard,'Malgun Gothic',sans-serif;max-width:680px;color:#0F172A;line-height:1.6;">
+              <div style="background:#002659;color:#FFFFFF;padding:16px 20px;border-radius:8px 8px 0 0;">
+                <div style="font-size:12px;opacity:0.85;">연세유업 아산공장 품질안전부문 식품안전팀</div>
+                <div style="font-size:18px;font-weight:800;margin-top:4px;">협력업체 방문점검 사전 서류 등록 안내</div>
+              </div>
+              <div style="border:1px solid #CBD5E1;border-top:none;padding:20px;border-radius:0 0 8px 8px;">
+                <p>안녕하십니까, 연세유업 식품안전팀입니다.<br>
+                귀사의 현장 방문점검(예정일: <b>{target['방문예정일']}</b>)을 신속하고 효율적으로 진행하기 위해, 단순 확인 서류를 사전에 온라인 포털로 접수받고 있습니다.</p>
+                {f"<p style='background:#FFFBEB;padding:10px 12px;border-left:4px solid #D97706;'>{body.custom_message}</p>" if body.custom_message else ""}
+                <p>■ <b>사전 서류 등록 기한:</b> <span style="color:#B91C1C;font-weight:800;">{target['서류제출기한']}까지</span><br>
+                ■ <b>전용 업로드 포털 링크:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">여기를 클릭하여 사전점검 포털 접속하기</a></p>
+                <div style="background:#F8FAFC;border:1px solid #E2E8F0;padding:14px;border-radius:8px;margin-top:14px;">
+                  <div style="font-weight:800;margin-bottom:8px;color:#002659;">[귀사 맞춤 사전 제출 대상 항목 ({len(pre_items)}개)]</div>
+                  <ul style="margin:0;padding-left:18px;font-size:13px;">{li_html}</ul>
+                </div>
+                <p style="margin-top:16px;font-size:13px;color:#475569;">※ 사전 서류 확인이 완료되면 현장 방문 당일에는 복잡한 서류 열람 없이 간단한 현장 라인 확인 및 인터뷰만으로 점검이 신속히 마무리됩니다.</p>
+              </div>
+            </div>
+            """
+            ok_mail, mail_msg = send_system_email(to_email, subject, html_body)
+            if not ok_mail:
+                raise HTTPException(status_code=500, detail=f"메일 발송 실패: {mail_msg}")
+            target["초기안내발송일시"] = now_s
+            if target["진행상태"] == "안내발송대기":
+                target["진행상태"] = "사전제출진행중"
+
+        elif mtype == "REMIND":
+            missing_cnt = sc["pre_total_cnt"] - sc["pre_submitted_cnt"]
+            subject = f"[리마인드/독촉] {comp_nm} 연세유업 방문점검 사전 서류 미등록 안내 (미제출 {missing_cnt}건)"
+            html_body = f"""
+            <div style="font-family:Pretendard,'Malgun Gothic',sans-serif;max-width:650px;color:#0F172A;line-height:1.6;">
+              <h3 style="color:#B91C1C;">[리마인드] 방문점검 사전 서류 제출 기한 안내</h3>
+              <p>안녕하십니까, 연세유업 식품안전팀입니다.<br>
+              예정된 현장 방문점검(<b>{target['방문예정일']}</b>)을 위한 사전 서류 등록이 아직 완료되지 않아 리마인드 메일 드립니다.</p>
+              <p>• <b>현재 진행 현황:</b> 전체 {sc['pre_total_cnt']}개 항목 중 <b>{sc['pre_submitted_cnt']}개 업로드 완료 (미제출 {missing_cnt}개)</b><br>
+              • <b>제출 기한:</b> <b>{target['서류제출기한']}</b><br>
+              • <b>전용 포털 바로가기:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">{portal_link}</a></p>
+              <p>기한 내 사전 등록이 완료되어야 정상적인 방문점검 진행이 가능하오니 신속한 협조 부탁드립니다.</p>
+            </div>
+            """
+            ok_mail, mail_msg = send_system_email(to_email, subject, html_body)
+            if not ok_mail:
+                raise HTTPException(status_code=500, detail=f"리마인드 발송 실패: {mail_msg}")
+            target["최근독촉발송일시"] = now_s
+
+        elif mtype == "SUPPLEMENT_REQ":
+            rows_tr = "".join([
+                f"<tr><td style='border:1px solid #CBD5E1;padding:8px;font-weight:700;'>{al['title']}</td>"
+                f"<td style='border:1px solid #CBD5E1;padding:8px;color:#B91C1C;font-weight:700;text-align:center;'>{al['badge']}</td>"
+                f"<td style='border:1px solid #CBD5E1;padding:8px;'>{al['reason']}</td></tr>"
+                for al in sc["alerts"]
+            ])
+            subject = f"[보완요청] {comp_nm} 연세유업 방문점검 사전 서류 확인 및 재업로드 요청 ({len(sc['alerts'])}건)"
+            html_body = f"""
+            <div style="font-family:Pretendard,'Malgun Gothic',sans-serif;max-width:680px;color:#0F172A;line-height:1.6;">
+              <h3 style="color:#002659;">사전 제출 서류 검토 결과 보완(재업로드) 요청</h3>
+              <p>안녕하십니까, 연세유업 식품안전팀입니다.<br>
+              제출해주신 사전 서류 검토 결과, 아래 항목에서 <b>서류 불일치 / 유효기간 경과 / 필수 기재사항(결재·기준 등) 누락</b>이 확인되어 안내드립니다.</p>
+              {f"<p style='background:#FFFBEB;padding:10px;'>{body.custom_message}</p>" if body.custom_message else ""}
+              <table style="width:100%;border-collapse:collapse;font-size:13px;margin:12px 0;">
+                <thead><tr style="background:#F1F5F9;">
+                  <th style="border:1px solid #CBD5E1;padding:8px;">점검 항목</th>
+                  <th style="border:1px solid #CBD5E1;padding:8px;width:110px;">확인 상태</th>
+                  <th style="border:1px solid #CBD5E1;padding:8px;">상세 사유 및 보완 요청 내용</th>
+                </tr></thead>
+                <tbody>{rows_tr}</tbody>
+              </table>
+              <p>👉 <a href="{portal_link}" style="color:#0052B4;font-weight:800;">사전점검 포털 접속하여 해당 항목 재업로드하기</a></p>
+            </div>
+            """
+            ok_mail, mail_msg = send_system_email(to_email, subject, html_body)
+            if not ok_mail:
+                raise HTTPException(status_code=500, detail=f"보완 메일 발송 실패: {mail_msg}")
+            target["진행상태"] = "서류보완요청중"
+
+        elif mtype == "CAR_REQ":
+            ded_tr = "".join([
+                f"<tr><td style='border:1px solid #CBD5E1;padding:8px;font-weight:700;'>{d['title']}</td>"
+                f"<td style='border:1px solid #CBD5E1;padding:8px;'>{d['note']}</td></tr>"
+                for d in sc["deductions"]
+            ])
+            subject = f"[연세유업 식품안전팀] {comp_nm} 방문점검 결과 개선대책(조치내역·사진) 등록 요청"
+            html_body = f"""
+            <div style="font-family:Pretendard,'Malgun Gothic',sans-serif;max-width:680px;color:#0F172A;line-height:1.6;">
+              <h3 style="color:#002659;">현장 방문점검 지적사항 개선대책 회신 요청</h3>
+              <p>안녕하십니까, 연세유업 식품안전팀입니다. 방문점검 협조에 감사드립니다.<br>
+              점검 결과 도출된 아래 개선 필요 사항에 대하여 조치 내용, 완료(예정)일 및 개선 후 근거 사진을 아래 링크에 등록해 주시기 바랍니다.</p>
+              <table style="width:100%;border-collapse:collapse;font-size:13px;margin:12px 0;">
+                <thead><tr style="background:#F1F5F9;">
+                  <th style="border:1px solid #CBD5E1;padding:8px;width:34%;">항목명</th>
+                  <th style="border:1px solid #CBD5E1;padding:8px;">개선 요청 사항</th>
+                </tr></thead>
+                <tbody>{ded_tr}</tbody>
+              </table>
+              <p>👉 <a href="{car_link}" style="color:#047857;font-weight:800;">온라인 개선대책(CAR) 회신 페이지 바로가기</a></p>
+            </div>
+            """
+            ok_mail, mail_msg = send_system_email(to_email, subject, html_body)
+            if not ok_mail:
+                raise HTTPException(status_code=500, detail=f"CAR 요청 발송 실패: {mail_msg}")
+            target["진행상태"] = "개선대책회신대기"
+        else:
+            raise HTTPException(status_code=400, detail="지원하지 않는 메일 유형입니다.")
+
+        target["수정일시"] = now_s
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    return {"ok": True, "message": f"[{comp_nm}] 메일 발송이 완료되었습니다 ({mail_msg})."}
+
+
+# ==============================================================================
+# 8. Vercel Cron 일일 자동 독촉 엔드포인트 (초기 안내를 수동 개시한 건만 작동!)
+# ==============================================================================
+@app.get("/api/cron/daily-remind")
+def api_cron_daily_remind(req: FastAPIRequest):
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+    sched_list = rows_to_records(raw_sched)
+    doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+    site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+
+    today_d = now_kst().date()
+    today_iso = today_d.strftime("%Y-%m-%d")
+    now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+    base_url = _resolve_base_url(req)
+    sent_companies = []
+
+    for s in sched_list:
+        # 관리자가 초기 안내 메일 보내기를 아직 안 누른 건('안내발송대기')은 절대 독촉하지 않음!
+        if not s.get("초기안내발송일시", "").strip():
+            continue
+        if s.get("진행상태") not in ("사전제출진행중", "서류보완요청중"):
+            continue
+        if s.get("최근독촉발송일시", "").startswith(today_iso):
+            continue
+
+        due_str = s.get("서류제출기한", "").strip()
+        try:
+            due_d = datetime.strptime(due_str[:10], "%Y-%m-%d").date()
+        except Exception:
+            continue
+
+        days_left = (due_d - today_d).days
+        if days_left not in (3, 1, 0, -1, -3):
+            continue
+
+        sc = compute_visit_scorecard(s, doc_rows, site_rows, custom_master)
+        if sc["pre_submitted_cnt"] >= sc["pre_total_cnt"] and sc["alert_cnt"] == 0:
+            continue
+
+        portal_link = f"{base_url}/?token={s['접속토큰']}"
+        missing_cnt = max(0, sc["pre_total_cnt"] - sc["pre_submitted_cnt"])
+        d_tag = f"D-{days_left}" if days_left > 0 else ("금일 마감" if days_left == 0 else f"기한 +{abs(days_left)}일 경과")
+        subj = f"[자동알림/{d_tag}] {s['업체명']} 연세유업 방문점검 사전 서류 등록 요청"
+        body_html = (
+            f"<p>안녕하십니까, 연세유업 식품안전팀입니다.<br>"
+            f"귀사의 방문점검(<b>{s['방문예정일']}</b>) 사전 서류 제출 기한(<b>{due_str}</b>, {d_tag}) 관련 자동 안내드립니다.</p>"
+            f"<p>• 미등록 항목: <b>{missing_cnt}건</b> / 확인·보완 필요 알람: <b>{sc['alert_cnt']}건</b><br>"
+            f"• 전용 포털: <a href='{portal_link}'>{portal_link}</a></p>"
+        )
+        ok_m, _ = send_system_email(s.get("담당자이메일", ""), subj, body_html)
+        if ok_m:
+            s["최근독촉발송일시"] = now_s
+            sent_companies.append(s["업체명"])
+
+    if sent_companies:
+        with _SHEET_WRITE_LOCK:
+            save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    return {"ok": True, "reminded_count": len(sent_companies), "companies": sent_companies}
+
+
+# ==============================================================================
+# 9. 협력업체 토큰 접속 포털 API (사전 프로필 · 실시간 파일 업로드/AI채점 · 최종제출 · CAR)
+# ==============================================================================
+@app.get("/api/partner/session")
+def api_partner_get_session(token: str):
+    if not token or len(token.strip()) < 10:
+        raise HTTPException(status_code=400, detail="유효하지 않은 접속 토큰입니다.")
+
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+    target = next((r for r in sched_list if r.get("접속토큰") == token.strip()), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="접속 링크가 만료되었거나 존재하지 않는 점검 일정입니다.")
+
+    doc_rows = [r for r in rows_to_records(api_call_with_retry(tabs["docs"].get_all_values)) if r.get("방문ID") == target["방문ID"]]
+    site_rows = [r for r in rows_to_records(api_call_with_retry(tabs["site"].get_all_values)) if r.get("방문ID") == target["방문ID"]]
+
+    sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
+    p_type = target.get("업체유형", "TYPE_A")
+    try:
+        profile = json.loads(target.get("표지프로필JSON") or "{}")
+    except Exception:
+        profile = {}
+    try:
+        switches = json.loads(target.get("설비스위치JSON") or "{}")
+    except Exception:
+        switches = {}
+
+    avail_sw = [CONDITION_SWITCHES[k] for k in PARTNER_TYPES.get(p_type, PARTNER_TYPES["TYPE_A"])["available_switches"] if k in CONDITION_SWITCHES]
+    pre_items = [it for it in sc["active_items"] if it["stage"] == "PRE_DOC"]
+
+    return {
+        "ok": True,
+        "visit_id": target["방문ID"],
+        "company_name": target["업체명"],
+        "partner_type": p_type,
+        "partner_type_label": PARTNER_TYPES.get(p_type, {}).get("label", ""),
+        "visit_date": target["방문예정일"],
+        "due_date": target["서류제출기한"],
+        "status": target["진행상태"],
+        "profile": profile,
+        "cover_fields": COVER_PROFILE_FIELDS,
+        "available_switches": avail_sw,
+        "switches": switches,
+        "pre_doc_items": pre_items,
+        "uploaded_docs": {r["항목ID"]: r for r in doc_rows},
+        "car_deductions": sc["deductions"],
+    }
+
+
+@app.post("/api/partner/save-profile")
+def api_partner_save_profile(body: PartnerProfileSavePayload):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
+
+        target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+
+        target["표지프로필JSON"] = json.dumps(body.profile or {}, ensure_ascii=False)
+        if body.switches is not None:
+            target["설비스위치JSON"] = json.dumps(body.switches, ensure_ascii=False)
+        target["수정일시"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    return {"ok": True, "message": "업체 기본 정보 및 설비 조건이 저장되었습니다."}
+
+
+@app.post("/api/partner/upload-doc")
+def api_partner_upload_doc(body: PartnerDocUploadPayload):
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+    target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+
+    item_obj = next((it for it in custom_master if it["id"] == body.item_id and it["stage"] == "PRE_DOC"), None)
+    if not item_obj:
+        raise HTTPException(status_code=400, detail="유효하지 않은 사전서류 항목입니다.")
+
+    clean_b64 = body.base64_data.split(",", 1)[1] if "," in body.base64_data[:80] else body.base64_data
+    raw_bytes = base64.b64decode(clean_b64)
+
+    folder_id = target.get("드라이브폴더ID", "").strip()
+    if not folder_id:
+        folder_id = ensure_partner_visit_drive_folder(target["방문예정일"], target["업체명"], target.get("거래처코드", ""))
+
+    safe_fn = re.sub(r'[\\/:*?"<>|]+', "_", body.file_name.strip() or "document.pdf")
+    drive_fn = f"[{item_obj['id']}_{item_obj['title'][:14]}]_{safe_fn}"
+    up_res = upload_bytes_to_drive(raw_bytes, body.mime_type, drive_fn, folder_id)
+
+    try:
+        prof = json.loads(target.get("표지프로필JSON") or "{}")
+    except Exception:
+        prof = {}
+
+    prompt = build_preaudit_ai_prompt(
+        company_name=target["업체명"],
+        partner_type_label=PARTNER_TYPES.get(target["업체유형"], {}).get("label", ""),
+        supplied_items=prof.get("supplied_items", ""),
+        ceo_name=prof.get("ceo_name", ""),
+        visit_date=target["방문예정일"],
+        item_obj=item_obj,
+    )
+    try:
+        ai_res = analyze_uploaded_files_with_gemini(prompt, [(raw_bytes, body.mime_type)])
+    except Exception as ai_exc:
+        ai_res = {
+            "status_code": "WARN_PARTIAL",
+            "alert_badge": "AI판독보류",
+            "earned_score": int(item_obj["weight"]),
+            "max_score": int(item_obj["weight"]),
+            "detected_doc_date": "미확인",
+            "summary_reason": f"드라이브 저장 완료 (자동 판독 일시 지연 — 담당자 육안 확인 예정: {str(ai_exc)[:70]})",
+            "audit_deduction_note": "",
+        }
+
+    with _SHEET_WRITE_LOCK:
+        raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
+        doc_list = rows_to_records(raw_docs)
+        log_key = f"{target['방문ID']}|{body.item_id}"
+        exist = next((r for r in doc_list if r.get("로그키") == log_key), None)
+
+        round_no = 1
+        first_defect_history = ""
+        if exist:
+            round_no = int(float(exist.get("제출회차", "1") or 1)) + 1
+            prev_first = exist.get("1차결함이력", "").strip()
+            if prev_first:
+                first_defect_history = prev_first
+            elif exist.get("AI판정코드") in ("ALERT_EXPIRED", "ALERT_MISMATCH", "WARN_PARTIAL"):
+                first_defect_history = f"[1차 {exist.get('AI알람배지', '')}] {exist.get('AI판독사유', '')}"
+
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        new_doc_row = {
+            "로그키": log_key,
+            "방문ID": target["방문ID"],
+            "업체명": target["업체명"],
+            "영역코드": item_obj["section"],
+            "항목ID": item_obj["id"],
+            "항목명": item_obj["title"],
+            "배점": str(item_obj["weight"]),
+            "제출회차": str(round_no),
+            "파일명": safe_fn,
+            "드라이브파일ID": up_res["file_id"],
+            "드라이브뷰어URL": up_res["view_url"],
+            "이미지직접URL": up_res["direct_url"],
+            "AI판정코드": str(ai_res.get("status_code", "PASS")),
+            "AI알람배지": str(ai_res.get("alert_badge", "적합")),
+            "AI점수": str(ai_res.get("earned_score", item_obj["weight"])),
+            "문서확인일자": str(ai_res.get("detected_doc_date", "미확인")),
+            "AI판독사유": str(ai_res.get("summary_reason", "")),
+            "보고서지적문구": str(ai_res.get("audit_deduction_note", "")),
+            "1차결함이력": first_defect_history,
+            "관리자확정점수": "",
+            "관리자확정지적문구": "",
+            "감점확정여부": "N",
+            "개선조치내용": exist.get("개선조치내용", "") if exist else "",
+            "개선완료일": exist.get("개선완료일", "") if exist else "",
+            "개선사진파일ID": exist.get("개선사진파일ID", "") if exist else "",
+            "개선사진URL": exist.get("개선사진URL", "") if exist else "",
+            "업로드일시": now_s,
+        }
+
+        if exist:
+            exist.update(new_doc_row)
+        else:
+            doc_list.append(new_doc_row)
+
+        save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
+
+    return {"ok": True, "doc_log": new_doc_row}
+
+
+class TokenOnlyPayload(BaseModel):
+    token: str
+
+
+@app.post("/api/partner/complete-preaudit")
+def api_partner_complete_preaudit(body: TokenOnlyPayload):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
+        doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+        site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+
+        target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+
+        sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
+        target["사전알람건수"] = str(sc["alert_cnt"])
+        target["종합점수_퍼센트"] = str(sc["avg_pct"])
+        target["최종등급"] = sc["grade"]
+        target["진행상태"] = "사전완료(방문가능)" if sc["alert_cnt"] == 0 else "사전제출완료(알람확인필요)"
+        target["수정일시"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+        # 식품안전팀 담당자에게 사전 제출 완료 및 AI 알람 요약 메일 통지
+        if DEFAULT_ADMIN_EMAIL:
+            subj = f"[사전서류 접수완료] {target['업체명']} — AI 알람 {sc['alert_cnt']}건 / 방문예정 {target['방문예정일']}"
+            al_html = "".join([f"<li><b>[{a['badge']}] {a['title']}</b>: {a['reason']}</li>" for a in sc["alerts"]]) or "<li>전 항목 AI 적합 통과 (즉시 현장 방문 가능)</li>"
+            send_system_email(
+                DEFAULT_ADMIN_EMAIL,
+                subj,
+                f"<h3>[{target['업체명']}] 사전 서류 제출이 접수되었습니다.</h3><ul>{al_html}</ul>",
+            )
+
+    return {
+        "ok": True,
+        "status": target["진행상태"],
+        "alert_cnt": sc["alert_cnt"],
+        "message": "사전 서류 최종 제출이 완료되었습니다. 연세유업 식품안전팀 검토 후 현장 방문이 진행됩니다.",
+    }
+
+
+@app.post("/api/partner/submit-car")
+def api_partner_submit_car(body: PartnerCarSubmitPayload):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+        target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+
+        folder_id = target.get("드라이브폴더ID", "") or ensure_partner_visit_drive_folder(target["방문예정일"], target["업체명"])
+        car_fid, car_url = "", ""
+        if body.photo_base64:
+            clean_b64 = body.photo_base64.split(",", 1)[1] if "," in body.photo_base64[:80] else body.photo_base64
+            up_c = upload_bytes_to_drive(
+                base64.b64decode(clean_b64),
+                body.photo_mime_type or "image/jpeg",
+                f"[개선사진_{body.item_id}]_{body.photo_file_name or 'car.jpg'}",
+                folder_id,
+            )
+            car_fid, car_url = up_c["file_id"], up_c["direct_url"]
+
+        if body.stage == "PRE_DOC":
+            raw_d = api_call_with_retry(tabs["docs"].get_all_values)
+            d_list = rows_to_records(raw_d)
+            row = next((r for r in d_list if r.get("방문ID") == target["방문ID"] and r.get("항목ID") == body.item_id), None)
+            if row:
+                row["개선조치내용"] = body.car_action.strip()
+                row["개선완료일"] = body.car_date.strip()
+                if car_fid:
+                    row["개선사진파일ID"] = car_fid
+                    row["개선사진URL"] = car_url
+                save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
+        else:
+            raw_s = api_call_with_retry(tabs["site"].get_all_values)
+            s_list = rows_to_records(raw_s)
+            row = next((r for r in s_list if r.get("방문ID") == target["방문ID"] and r.get("항목ID") == body.item_id), None)
+            if row:
+                row["개선조치내용"] = body.car_action.strip()
+                row["개선완료일"] = body.car_date.strip()
+                if car_fid:
+                    row["개선사진파일ID"] = car_fid
+                    row["개선사진URL"] = car_url
+                save_records_to_ws(tabs["site"], ONSITE_COLS, s_list, prev_row_cnt=len(raw_s))
+
+    return {"ok": True, "message": "개선조치 내역 및 사진이 저장되었습니다.", "car_photo_url": car_url}
+
+
+# ==============================================================================
+# 10. 심사원 관제: 사전서류 점수/감점 확정 + 현장 사진·인터뷰 마감 + 엑셀 보고서 다운로드
+# ==============================================================================
+@app.post("/api/admin/doc/override")
+def api_admin_override_doc(body: AdminDocOverridePayload, _adm: bool = Depends(verify_admin_pw)):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
+        doc_list = rows_to_records(raw_docs)
+
+        key = f"{body.visit_id}|{body.item_id}"
+        row = next((r for r in doc_list if r.get("로그키") == key), None)
+        if not row:
+            raise HTTPException(status_code=404, detail="제출된 서류 로그가 없습니다.")
+
+        row["관리자확정점수"] = str(body.override_score)
+        row["관리자확정지적문구"] = body.override_note.strip()
+        row["감점확정여부"] = "Y" if float(body.override_score) < float(row.get("배점", 10) or 10) else "N"
+        save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
+
+    return {"ok": True, "message": "사전서류 확정 점수 및 보고서 지적문구가 반영되었습니다."}
+
+
+@app.post("/api/admin/onsite/save")
+def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_admin_pw)):
+    with _SHEET_WRITE_LOCK:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+        item_by_id = {it["id"]: it for it in custom_master}
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
+        target = next((r for r in sched_list if r.get("방문ID") == body.visit_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
+
+        folder_id = target.get("드라이브폴더ID", "").strip() or ensure_partner_visit_drive_folder(target["방문예정일"], target["업체명"])
+        raw_site = api_call_with_retry(tabs["site"].get_all_values)
+        site_list = rows_to_records(raw_site)
+        doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        onsite_for_ai = []
+
+        for entry in body.items:
+            iid = str(entry.get("item_id") or "").strip()
+            meta = item_by_id.get(iid)
+            if not meta:
+                continue
+
+            skey = f"{body.visit_id}|{iid}"
+            exist = next((r for r in site_list if r.get("현장키") == skey), None)
+
+            fids = [x for x in (exist.get("근거사진파일ID목록", "").split(",") if exist else []) if x]
+            urls = [x for x in (exist.get("근거사진URL목록", "").split(",") if exist else []) if x]
+
+            for idx_p, p_obj in enumerate(entry.get("new_photos") or [], start=1):
+                b64_s = str(p_obj.get("base64_data") or "")
+                if not b64_s:
+                    continue
+                clean_b64 = b64_s.split(",", 1)[1] if "," in b64_s[:80] else b64_s
+                up_p = upload_bytes_to_drive(
+                    base64.b64decode(clean_b64),
+                    p_obj.get("mime_type") or "image/jpeg",
+                    f"[현장사진_{iid}_{idx_p}]_{p_obj.get('file_name') or 'site.jpg'}",
+                    folder_id,
+                )
+                fids.append(up_p["file_id"])
+                urls.append(up_p["direct_url"])
+
+            memo_raw = str(entry.get("memo") or "").strip()
+            formal_raw = str(entry.get("formal_note") or "").strip()
+            earned_v = float(entry.get("earned_score", meta["weight"]))
+
+            if memo_raw or earned_v < float(meta["weight"]):
+                onsite_for_ai.append({"item_id": iid, "title": meta["title"], "memo": memo_raw or formal_raw})
+
+            row_payload = {
+                "현장키": skey,
+                "방문ID": body.visit_id,
+                "업체명": target["업체명"],
+                "영역코드": meta["section"],
+                "항목ID": iid,
+                "항목명": meta["title"],
+                "배점": str(meta["weight"]),
+                "현장득점": str(earned_v),
+                "현장간편메모": memo_raw,
+                "보고서정식지적문구": formal_raw or memo_raw,
+                "근거사진파일ID목록": ",".join(fids),
+                "근거사진URL목록": ",".join(urls),
+                "개선조치내용": exist.get("개선조치내용", "") if exist else "",
+                "개선완료일": exist.get("개선완료일", "") if exist else "",
+                "개선사진파일ID": exist.get("개선사진파일ID", "") if exist else "",
+                "개선사진URL": exist.get("개선사진URL", "") if exist else "",
+                "점검일시": now_s,
+            }
+            if exist:
+                exist.update(row_payload)
+            else:
+                site_list.append(row_payload)
+
+        # AI 정식 문장화 및 표지 '종합의견' 자동 생성
+        try:
+            prof = json.loads(target.get("표지프로필JSON") or "{}")
+        except Exception:
+            prof = {}
+
+        temp_sc = compute_visit_scorecard(target, doc_rows, site_list, custom_master)
+        doc_deds = [
+            {"title": d["title"], "note": d["note"]}
+            for d in temp_sc["deductions"] if d["stage"] == "PRE_DOC"
+        ]
+
+        if body.run_ai_polish:
+            ai_polished = polish_audit_summary_with_gemini(
+                company_name=target["업체명"],
+                supplied_items=prof.get("supplied_items", ""),
+                doc_deductions=doc_deds,
+                onsite_notes=onsite_for_ai,
+                interview_memo=body.interview_memo,
+            )
+            p_map = ai_polished.get("polished_onsite") or {}
+            for sr in site_list:
+                if sr.get("방문ID") == body.visit_id and sr.get("항목ID") in p_map:
+                    sr["보고서정식지적문구"] = str(p_map[sr["항목ID"]]).strip()
+            if ai_polished.get("overall_opinion"):
+                target["종합의견"] = str(ai_polished["overall_opinion"]).strip()
+        elif body.interview_memo.strip():
+            target["종합의견"] = body.interview_memo.strip()
+
+        save_records_to_ws(tabs["site"], ONSITE_COLS, site_list, prev_row_cnt=len(raw_site))
+
+        target["자동부적합여부"] = "Y" if body.auto_fail else "N"
+        final_sc = compute_visit_scorecard(target, doc_rows, site_list, custom_master)
+        target["종합점수_퍼센트"] = str(final_sc["avg_pct"])
+        target["최종등급"] = final_sc["grade"]
+        target["진행상태"] = "현장점검완료"
+        target["수정일시"] = now_s
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    return {
+        "ok": True,
+        "message": f"[{target['업체명']}] 현장점검 마감 완료 — 종합 {final_sc['avg_pct']}% ({final_sc['grade']})",
+        "scorecard": final_sc,
+        "overall_opinion": target["종합의견"],
+    }
+
+
+@app.get("/api/admin/report/excel")
+def api_admin_download_excel(visit_id: str, pw: str = ""):
+    expected = os.environ.get("ADMIN_PASSWORD", "2082").strip()
+    if pw.strip() != expected:
+        raise HTTPException(status_code=401, detail="비밀번호 오류")
+
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+    target = next((r for r in sched_list if r.get("방문ID") == visit_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
+
+    doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+    site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+    sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
+
+    xlsx_bytes = build_visit_report_xlsx_bytes(target, sc)
+    dt_short = re.sub(r"[^0-9]", "", target.get("방문예정일", ""))[2:8] or now_kst().strftime("%y%m%d")
+    safe_comp = re.sub(r'[\\/:*?"<>|]+', "_", target["업체명"])
+    filename_kr = f"{dt_short} [연세유업]협력업체 방문 점검 보고서_{safe_comp}.xlsx"
+    from urllib.parse import quote
+    encoded_fn = quote(filename_kr)
+
+    return StreamingResponse(
+        io.BytesIO(xlsx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_fn}"},
+    )
+
+
+# ==============================================================================
+# 11. 단일 프론트엔드 HTML 서빙 (업체 토큰 링크 & 관리자 화면 통합)
+# ==============================================================================
+@app.get("/{full_path:path}")
+def serve_spa_frontend(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found")
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for cand in (
+        os.path.join(base_dir, "public", "index.html"),
+        os.path.join(os.getcwd(), "public", "index.html"),
+    ):
+        if os.path.isfile(cand):
+            return FileResponse(cand, media_type="text/html")
+    return HTMLResponse("<h3>public/index.html 파일을 배치해 주세요.</h3>", status_code=404)
