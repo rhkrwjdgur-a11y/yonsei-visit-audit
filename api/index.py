@@ -650,19 +650,125 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
     }
 
 
-def download_drive_file_bytes_with_mime(file_id: str, bearer_token: str = "") -> Tuple[Optional[bytes], str]:
+def create_drive_resumable_upload_session(
+    file_name: str,
+    mime_type: str,
+    folder_id: str,
+    origin_url: str = "",
+    file_size: int = 0,
+) -> str:
+    """3MB 초과 대용량 단일 PDF용 Google Drive 1회용 Resumable 직전송 URL 발급 (CORS Origin 연동)"""
+    token = get_drive_bearer_token()
+    meta: Dict[str, Any] = {"name": file_name}
+    if folder_id:
+        meta["parents"] = [folder_id]
+
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": mime_type or "application/pdf",
+    }
+    if file_size and int(file_size) > 0:
+        headers["X-Upload-Content-Length"] = str(int(file_size))
+    if origin_url:
+        headers["Origin"] = origin_url.rstrip("/")
+
+    resp = requests.post(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink",
+        headers=headers,
+        json=meta,
+        timeout=15,
+    )
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f"대용량 업로드 세션 생성 실패 (HTTP {resp.status_code}): {resp.text[:180]}")
+
+    upload_url = (resp.headers.get("Location") or "").strip()
+    if not upload_url:
+        raise RuntimeError("Google Drive 업로드 세션 URL(Location)을 받지 못했습니다.")
+    return upload_url
+
+
+def finalize_drive_resumable_file(file_id: str, expected_drive_name: str = "", folder_id: str = "") -> Dict[str, str]:
+    """브라우저 직전송 완료 후 파일 ID 확인 및 읽기 권한 부여"""
+    token = get_drive_bearer_token()
+    headers = {"Authorization": f"Bearer {token}"}
+    fid = (file_id or "").strip()
+
+    if not fid and expected_drive_name:
+        safe_q_name = expected_drive_name.replace("'", "\\'")
+        q_parts = [f"name='{safe_q_name}'", "trashed=false"]
+        if folder_id:
+            q_parts.append(f"'{folder_id}' in parents")
+        r_find = requests.get(
+            "https://www.googleapis.com/drive/v3/files",
+            headers=headers,
+            params={
+                "q": " and ".join(q_parts),
+                "fields": "files(id,webViewLink,createdTime)",
+                "orderBy": "createdTime desc",
+                "pageSize": 3,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            },
+            timeout=10,
+        )
+        if r_find.status_code == 200:
+            found = (r_find.json() or {}).get("files") or []
+            if found and found[0].get("id"):
+                fid = str(found[0]["id"]).strip()
+
+    if not fid:
+        raise RuntimeError("업로드된 드라이브 파일 ID를 확인할 수 없습니다.")
+
+    try:
+        requests.post(
+            f"https://www.googleapis.com/drive/v3/files/{fid}/permissions?supportsAllDrives=true",
+            headers={**headers, "Content-Type": "application/json"},
+            json={"role": "reader", "type": "anyone"},
+            timeout=6,
+        )
+    except Exception:
+        pass
+
+    return {
+        "file_id": fid,
+        "view_url": f"https://drive.google.com/file/d/{fid}/view?usp=drivesdk",
+        "direct_url": f"https://lh3.googleusercontent.com/d/{fid}=w1600",
+    }
+
+
+def download_drive_file_bytes_with_mime(
+    file_id: str,
+    bearer_token: str = "",
+    max_bytes: int = 45 * 1024 * 1024,
+) -> Tuple[Optional[bytes], str]:
     if not file_id:
         return None, ""
     try:
         token = bearer_token or get_drive_bearer_token()
-        r = requests.get(
+        with requests.get(
             f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=15,
-        )
-        if r.status_code == 200 and r.content:
+            stream=True,
+            timeout=25,
+        ) as r:
+            if r.status_code != 200:
+                return None, ""
+            cl = r.headers.get("Content-Length")
+            if cl and cl.isdigit() and int(cl) > max_bytes:
+                return None, "OVERSIZE"
             ct = (r.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
-            return r.content, ct
+            chunks: List[bytes] = []
+            tot = 0
+            for chunk in r.iter_content(chunk_size=262144):
+                if not chunk:
+                    continue
+                tot += len(chunk)
+                if tot > max_bytes:
+                    return None, "OVERSIZE"
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            return (data, ct) if data else (None, "")
     except Exception:
         pass
     return None, ""
@@ -671,6 +777,7 @@ def download_drive_file_bytes_with_mime(file_id: str, bearer_token: str = "") ->
 def download_drive_file_bytes(file_id: str, bearer_token: str = "") -> Optional[bytes]:
     b, _ = download_drive_file_bytes_with_mime(file_id, bearer_token=bearer_token)
     return b
+
 
 
 # ==============================================================================
@@ -794,6 +901,75 @@ def _post_gemini_generate(api_key: str, raw_model_env: str, payload: Dict[str, A
     raise RuntimeError(f"Gemini API 오류 (HTTP {last_code}, 요청모델={first_try}): {last_detail}")
 
 
+def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str) -> Tuple[str, str]:
+    """10MB 초과 대용량 PDF를 Gemini File API에 임시 업로드하고 (file_name, file_uri) 반환"""
+    start_resp = requests.post(
+        f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}",
+        headers={
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(len(raw_b)),
+            "X-Goog-Upload-Header-Content-Type": mime_type,
+            "Content-Type": "application/json",
+        },
+        json={"file": {"display_name": f"audit_doc_{uuid.uuid4().hex[:8]}"}},
+        timeout=15,
+    )
+    if start_resp.status_code not in (200, 201):
+        raise RuntimeError(f"Gemini File API 세션 시작 실패 (HTTP {start_resp.status_code})")
+
+    up_url = (start_resp.headers.get("X-Goog-Upload-URL") or "").strip()
+    if not up_url:
+        raise RuntimeError("Gemini File API 업로드 URL 누락")
+
+    fin_resp = requests.post(
+        up_url,
+        headers={
+            "Content-Length": str(len(raw_b)),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        data=raw_b,
+        timeout=35,
+    )
+    if fin_resp.status_code not in (200, 201):
+        raise RuntimeError(f"Gemini File API 전송 실패 (HTTP {fin_resp.status_code})")
+
+    f_info = (fin_resp.json() or {}).get("file") or {}
+    f_name = str(f_info.get("name") or "").strip()
+    f_uri = str(f_info.get("uri") or "").strip()
+    state = str(f_info.get("state") or "").upper()
+
+    for _ in range(6):
+        if state != "PROCESSING" or not f_name:
+            break
+        time.sleep(1.5)
+        chk = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/{f_name}?key={api_key}",
+            timeout=8,
+        )
+        if chk.status_code == 200:
+            cj = chk.json() or {}
+            state = str(cj.get("state") or "").upper()
+            f_uri = str(cj.get("uri") or f_uri).strip()
+
+    if not f_uri:
+        raise RuntimeError("Gemini File API URI 획득 실패")
+    return f_name, f_uri
+
+
+def _delete_temp_file_from_gemini(api_key: str, gemini_file_name: str):
+    if not gemini_file_name:
+        return
+    try:
+        requests.delete(
+            f"https://generativelanguage.googleapis.com/v1beta/{gemini_file_name}?key={api_key}",
+            timeout=6,
+        )
+    except Exception:
+        pass
+
+
 def analyze_uploaded_files_with_gemini(prompt_text: str, files_payload: List[Tuple[bytes, str]]) -> Dict[str, Any]:
     api_key = _clean_gemini_api_key()
     if not api_key:
@@ -807,40 +983,67 @@ def analyze_uploaded_files_with_gemini(prompt_text: str, files_payload: List[Tup
             "audit_deduction_note": "",
         }
 
+    valid_files = [(b, m) for b, m in (files_payload or []) if b]
+    if not valid_files:
+        return {
+            "status_code": "WARN_PARTIAL",
+            "alert_badge": "대용량육안확인",
+            "earned_score": 10,
+            "max_score": 10,
+            "detected_doc_date": "원본참조",
+            "summary_reason": "드라이브에 대용량 원본 파일이 정상 저장되었습니다 (45MB 초과 대용량 문서 — 심사원 직접 열람 확인 대상).",
+            "audit_deduction_note": "",
+        }
+
     parts: List[Dict[str, Any]] = [{"text": prompt_text}]
-    acc_bytes = 0
-    for raw_b, mime_t in files_payload[:6]:
-        if not raw_b:
-            continue
-        if acc_bytes + len(raw_b) > 13 * 1024 * 1024:
-            break
-        eff_mime = mime_t or "image/jpeg"
-        if eff_mime == "application/octet-stream":
-            eff_mime = "application/pdf" if raw_b[:4] == b"%PDF" else "image/jpeg"
-        if eff_mime.startswith("image/") or eff_mime == "application/pdf":
-            parts.append({
-                "inline_data": {
-                    "mime_type": eff_mime,
-                    "data": base64.b64encode(raw_b).decode("ascii"),
-                }
-            })
-            acc_bytes += len(raw_b)
+    temp_gemini_names: List[str] = []
+    acc_inline_bytes = 0
 
-    raw_vision_model = os.environ.get("GEMINI_MODEL_VISION", GEMINI_MODEL_VISION)
-    res_json = _post_gemini_generate(
-        api_key,
-        raw_vision_model,
-        {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-        },
-        timeout_sec=40,
-    )
+    try:
+        for raw_b, mime_t in valid_files[:6]:
+            eff_mime = mime_t or "image/jpeg"
+            if eff_mime == "application/octet-stream":
+                eff_mime = "application/pdf" if raw_b[:4] == b"%PDF" else "image/jpeg"
+            if not (eff_mime.startswith("image/") or eff_mime == "application/pdf"):
+                continue
 
-    cands = res_json.get("candidates") or []
-    raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
-    return json.loads(cleaned)
+            if len(raw_b) <= 10 * 1024 * 1024 and (acc_inline_bytes + len(raw_b) <= 12 * 1024 * 1024):
+                parts.append({
+                    "inline_data": {
+                        "mime_type": eff_mime,
+                        "data": base64.b64encode(raw_b).decode("ascii"),
+                    }
+                })
+                acc_inline_bytes += len(raw_b)
+            elif len(raw_b) <= 45 * 1024 * 1024:
+                g_name, g_uri = _upload_temp_file_to_gemini(api_key, raw_b, eff_mime)
+                temp_gemini_names.append(g_name)
+                parts.append({
+                    "file_data": {
+                        "mime_type": eff_mime,
+                        "file_uri": g_uri,
+                    }
+                })
+
+        raw_vision_model = os.environ.get("GEMINI_MODEL_VISION", GEMINI_MODEL_VISION)
+        res_json = _post_gemini_generate(
+            api_key,
+            raw_vision_model,
+            {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            },
+            timeout_sec=50,
+        )
+
+        cands = res_json.get("candidates") or []
+        raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
+        return json.loads(cleaned)
+    finally:
+        for g_nm in temp_gemini_names:
+            _delete_temp_file_from_gemini(api_key, g_nm)
+
 
 
 def polish_audit_summary_with_gemini(
@@ -1709,6 +1912,24 @@ class PartnerDocUploadPayload(BaseModel):
     append_mode: bool = True
 
 
+class PartnerResumableInitPayload(BaseModel):
+    token: str
+    item_id: str
+    file_name: str
+    mime_type: str = "application/pdf"
+    file_size: int = 0
+
+
+class PartnerResumableFinalizePayload(BaseModel):
+    token: str
+    item_id: str
+    file_id: Optional[str] = ""
+    file_name: str
+    drive_file_name: Optional[str] = ""
+    append_mode: bool = True
+
+
+
 class PartnerDocDeleteFilePayload(BaseModel):
     token: str
     item_id: str
@@ -2569,6 +2790,155 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
 
         cur_prev_files = parse_multi_files_from_doc_row(exist) if (exist and body.append_mode) else []
         final_files = cur_prev_files + uploaded_new_meta
+        packed_fields = pack_multi_files_to_doc_fields(final_files)
+
+        round_no = 1
+        first_defect_history = ""
+        if exist:
+            try:
+                round_no = int(float(exist.get("제출회차", "1") or 1)) + 1
+            except ValueError:
+                round_no = 2
+            prev_first = exist.get("1차결함이력", "").strip()
+            if prev_first:
+                first_defect_history = prev_first
+            elif exist.get("AI판정코드") in ("ALERT_EXPIRED", "ALERT_MISMATCH", "WARN_PARTIAL"):
+                first_defect_history = f"[1차 {exist.get('AI알람배지', '')}] {exist.get('AI판독사유', '')}"
+
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        new_doc_row = {
+            "로그키": log_key,
+            "방문ID": target["방문ID"],
+            "업체명": target["업체명"],
+            "영역코드": item_obj["section"],
+            "항목ID": item_obj["id"],
+            "항목명": item_obj["title"],
+            "배점": str(item_obj["weight"]),
+            "제출회차": str(round_no),
+            "파일명": packed_fields["파일명"],
+            "드라이브파일ID": packed_fields["드라이브파일ID"],
+            "드라이브뷰어URL": packed_fields["드라이브뷰어URL"],
+            "이미지직접URL": packed_fields["이미지직접URL"],
+            "AI판정코드": str(ai_res.get("status_code", "PASS")),
+            "AI알람배지": str(ai_res.get("alert_badge", "적합")),
+            "AI점수": str(ai_res.get("earned_score", item_obj["weight"])),
+            "문서확인일자": str(ai_res.get("detected_doc_date", "미확인")),
+            "AI판독사유": str(ai_res.get("summary_reason", "")),
+            "보고서지적문구": str(ai_res.get("audit_deduction_note", "")),
+            "1차결함이력": first_defect_history,
+            "관리자확정점수": "",
+            "관리자확정지적문구": "",
+            "감점확정여부": "N",
+            "개선조치내용": exist.get("개선조치내용", "") if exist else "",
+            "개선완료일": exist.get("개선완료일", "") if exist else "",
+            "개선사진파일ID": exist.get("개선사진파일ID", "") if exist else "",
+            "개선사진URL": exist.get("개선사진URL", "") if exist else "",
+            "업로드일시": now_s,
+        }
+
+        if exist:
+            exist.update(new_doc_row)
+        else:
+            doc_list.append(new_doc_row)
+
+                save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
+
+    return {"ok": True, "doc_log": sanitize_doc_log_for_partner(new_doc_row)}
+
+
+@app.post("/api/partner/init-resumable-upload")
+def api_partner_init_resumable_upload(body: PartnerResumableInitPayload, req: FastAPIRequest):
+    """3MB 초과 대용량 단일 PDF 전용 1단계: Google Drive Resumable 업로드 세션 URL 발급"""
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+    sched_list = rows_to_records(raw_sched)
+    target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+    if is_preaudit_locked(target.get("진행상태", "")):
+        raise HTTPException(status_code=403, detail="현장 방문점검이 마감되어 사전 서류를 변경할 수 없습니다.")
+
+    item_obj = next((it for it in custom_master if it["id"] == body.item_id and it["stage"] == "PRE_DOC"), None)
+    if not item_obj:
+        raise HTTPException(status_code=400, detail="유효하지 않은 사전서류 항목입니다.")
+
+    folder_id = target.get("드라이브폴더ID", "").strip()
+    if not folder_id:
+        folder_id = ensure_partner_visit_drive_folder(target["방문예정일"], target["업체명"], target.get("거래처코드", ""))
+        with _SHEET_WRITE_LOCK:
+            target["드라이브폴더ID"] = folder_id
+            save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    safe_fn = re.sub(r'[\\/:*?"<>|]+', "_", str(body.file_name or "document.pdf").strip())
+    drive_fn = f"[{item_obj['id']}_{item_obj['title'][:14]}_{now_kst().strftime('%H%M%S')}]_{safe_fn}"
+    origin_hdr = (req.headers.get("origin") or _resolve_base_url(req)).strip()
+
+    upload_url = create_drive_resumable_upload_session(
+        file_name=drive_fn,
+        mime_type=body.mime_type or "application/pdf",
+        folder_id=folder_id,
+        origin_url=origin_hdr,
+        file_size=body.file_size,
+    )
+    return {
+        "ok": True,
+        "upload_url": upload_url,
+        "safe_file_name": safe_fn,
+        "drive_file_name": drive_fn,
+    }
+
+
+@app.post("/api/partner/finalize-resumable-upload")
+def api_partner_finalize_resumable_upload(body: PartnerResumableFinalizePayload):
+    """3MB 초과 대용량 단일 PDF 전용 2단계: 직전송된 드라이브 파일 권한 설정, AI 판독 및 시트 기록"""
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    custom_master = load_custom_master_checklist(sh, force=False)
+
+    sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+    target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
+    if is_preaudit_locked(target.get("진행상태", "")):
+        raise HTTPException(status_code=403, detail="현장 방문점검이 마감되어 사전 서류를 변경할 수 없습니다.")
+
+    item_obj = next((it for it in custom_master if it["id"] == body.item_id and it["stage"] == "PRE_DOC"), None)
+    if not item_obj:
+        raise HTTPException(status_code=400, detail="유효하지 않은 사전서류 항목입니다.")
+
+    folder_id = target.get("드라이브폴더ID", "").strip()
+    up_res = finalize_drive_resumable_file(
+        file_id=body.file_id or "",
+        expected_drive_name=body.drive_file_name or "",
+        folder_id=folder_id,
+    )
+    safe_fn = re.sub(r'[\\/:*?"<>|]+', "_", str(body.file_name or "document.pdf").strip())
+    new_meta = {
+        "file_id": up_res["file_id"],
+        "file_name": safe_fn,
+        "view_url": up_res["view_url"],
+        "direct_url": up_res["direct_url"],
+    }
+
+    raw_docs_pre = api_call_with_retry(tabs["docs"].get_all_values)
+    doc_list_pre = rows_to_records(raw_docs_pre)
+    log_key = f"{target['방문ID']}|{body.item_id}"
+    exist_pre = next((r for r in doc_list_pre if r.get("로그키") == log_key), None)
+    prev_files = parse_multi_files_from_doc_row(exist_pre) if (exist_pre and body.append_mode) else []
+    combined_files = prev_files + [new_meta]
+
+    ai_res = _run_ai_for_doc_files(target, item_obj, combined_files, {})
+
+    with _SHEET_WRITE_LOCK:
+        raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
+        doc_list = rows_to_records(raw_docs)
+        exist = next((r for r in doc_list if r.get("로그키") == log_key), None)
+
+        cur_prev_files = parse_multi_files_from_doc_row(exist) if (exist and body.append_mode) else []
+        final_files = cur_prev_files + [new_meta]
         packed_fields = pack_multi_files_to_doc_fields(final_files)
 
         round_no = 1
