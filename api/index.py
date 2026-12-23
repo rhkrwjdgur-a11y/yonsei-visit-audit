@@ -525,8 +525,130 @@ def download_drive_file_bytes(file_id: str) -> Optional[bytes]:
 # ==============================================================================
 # 3. Gemini AI 호출 엔진 (사전서류 비전 판독 + 현장메모 보고서 정식 문장화)
 # ==============================================================================
+_RESOLVED_MODEL_CACHE: Dict[str, str] = {}
+
+
+def _clean_gemini_api_key() -> str:
+    raw_k = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    if "=" in raw_k and not raw_k.startswith("AIza"):
+        raw_k = raw_k.split("=", 1)[1].strip().strip('"').strip("'")
+    return re.sub(r"\s+", "", raw_k)
+
+
+def _normalize_model_slug(raw_model: str, default_slug: str = "gemini-3.8-flash") -> str:
+    s = (raw_model or "").strip().strip('"').strip("'").strip()
+    if not s:
+        return default_slug
+    s = (
+        s.replace("제미나이", "gemini")
+        .replace("플래쉬", "flash")
+        .replace("플래시", "flash")
+        .replace("프로", "pro")
+        .replace("라이트", "lite")
+    )
+    s = s.lower()
+    if s.startswith("models/"):
+        s = s[len("models/"):].strip()
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-")
+    if s and not s.startswith("gemini-"):
+        s = f"gemini-{s}"
+    return s or default_slug
+
+
+def _extract_google_error_detail(resp_text: str) -> str:
+    try:
+        err = (json.loads(resp_text) or {}).get("error") or {}
+        msg = str(err.get("message") or "").strip()
+        status = str(err.get("status") or "").strip()
+        if msg:
+            return f"{status} - {msg}" if status else msg
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", resp_text).strip()[:220]
+
+
+def _find_matching_server_models(api_key: str, target_slug: str) -> List[str]:
+    matched: List[str] = []
+    all_supported: List[str] = []
+    try:
+        r = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+            timeout=10,
+        )
+        if r.status_code == 200:
+            for m in (r.json() or {}).get("models") or []:
+                methods = m.get("supportedGenerationMethods") or []
+                name = str(m.get("name") or "").replace("models/", "").strip()
+                if "generateContent" not in methods or not name.startswith("gemini"):
+                    continue
+                if any(k in name for k in ("embedding", "tts", "image", "robotics", "aqa", "veo", "imagen")):
+                    continue
+                all_supported.append(name)
+    except Exception:
+        return []
+
+    # 1순위: 요청한 모델(예: 3.8 + flash)과 버전·계열이 일치하는 서버 등록 ID 우선 매칭
+    ver_tokens = re.findall(r"\d+(?:\.\d+)?", target_slug)
+    want_ver = ver_tokens[0] if ver_tokens else ""
+    want_tier = "flash" if "flash" in target_slug else ("pro" if "pro" in target_slug else "")
+
+    for name in all_supported:
+        if name == target_slug or name.startswith(target_slug):
+            matched.append(name)
+    for name in all_supported:
+        if want_ver and want_ver in name and (not want_tier or want_tier in name) and name not in matched:
+            matched.append(name)
+
+    # 2순위: 그 외 최신 flash 모델 순
+    for name in sorted(all_supported, reverse=True):
+        if "flash" in name and "lite" not in name and name not in matched:
+            matched.append(name)
+    for name in sorted(all_supported, reverse=True):
+        if name not in matched:
+            matched.append(name)
+
+    return matched
+
+
+def _post_gemini_generate(api_key: str, raw_model_env: str, payload: Dict[str, Any], timeout_sec: int = 35) -> Dict[str, Any]:
+    target_slug = _normalize_model_slug(raw_model_env, "gemini-3.8-flash")
+    first_try = _RESOLVED_MODEL_CACHE.get(target_slug, target_slug)
+
+    # 1차: 정규화된 모델명(예: gemini-3.8-flash)으로 즉시 호출
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{first_try}:generateContent?key={api_key}"
+    resp = requests.post(url, json=payload, timeout=timeout_sec)
+    if resp.status_code == 200:
+        _RESOLVED_MODEL_CACHE[target_slug] = first_try
+        return resp.json() or {}
+
+    last_code = resp.status_code
+    last_detail = _extract_google_error_detail(resp.text)
+
+    # 404 발생 시에만 API 키에 실제 등록된 모델 목록을 조회하여 매칭 재시도
+    if resp.status_code == 404:
+        server_candidates = _find_matching_server_models(api_key, target_slug)
+        for cand in server_candidates:
+            if cand == first_try:
+                continue
+            r2 = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent?key={api_key}",
+                json=payload,
+                timeout=timeout_sec,
+            )
+            if r2.status_code == 200:
+                _RESOLVED_MODEL_CACHE[target_slug] = cand
+                return r2.json() or {}
+            last_code = r2.status_code
+            last_detail = _extract_google_error_detail(r2.text)
+            if r2.status_code not in (404, 400):
+                break
+
+    raise RuntimeError(f"Gemini API 오류 (HTTP {last_code}, 요청모델={first_try}): {last_detail}")
+
+
 def analyze_uploaded_files_with_gemini(prompt_text: str, files_payload: List[Tuple[bytes, str]]) -> Dict[str, Any]:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = _clean_gemini_api_key()
     if not api_key:
         return {
             "status_code": "WARN_PARTIAL",
@@ -549,19 +671,18 @@ def analyze_uploaded_files_with_gemini(prompt_text: str, files_payload: List[Tup
                 }
             })
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_VISION}:generateContent?key={api_key}"
-    resp = requests.post(
-        url,
-        json={
+    raw_vision_model = os.environ.get("GEMINI_MODEL_VISION", GEMINI_MODEL_VISION)
+    res_json = _post_gemini_generate(
+        api_key,
+        raw_vision_model,
+        {
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
         },
-        timeout=35,
+        timeout_sec=35,
     )
-    if resp.status_code != 200:
-        raise RuntimeError(f"Gemini API 호출 오류 (HTTP {resp.status_code}): {resp.text[:180]}")
 
-    cands = (resp.json() or {}).get("candidates") or []
+    cands = res_json.get("candidates") or []
     raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
     return json.loads(cleaned)
@@ -574,7 +695,7 @@ def polish_audit_summary_with_gemini(
     onsite_notes: List[Dict[str, str]],
     interview_memo: str,
 ) -> Dict[str, Any]:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = _clean_gemini_api_key()
     input_pack = {
         "company_name": company_name,
         "supplied_items": supplied_items,
@@ -607,23 +728,23 @@ def polish_audit_summary_with_gemini(
         '{"polished_onsite": {"항목ID": "정식 개선요청 문구", ...}, "overall_opinion": "1. ...\\n2. ...\\n3. ..."}\n\n'
         f"[입력 데이터]\n{json.dumps(input_pack, ensure_ascii=False)}"
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_TEXT}:generateContent?key={api_key}"
+    raw_text_model = os.environ.get("GEMINI_MODEL_TEXT", GEMINI_MODEL_TEXT)
     try:
-        resp = requests.post(
-            url,
-            json={
+        res_json = _post_gemini_generate(
+            api_key,
+            raw_text_model,
+            {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 0.15, "responseMimeType": "application/json"},
             },
-            timeout=25,
+            timeout_sec=25,
         )
-        if resp.status_code == 200:
-            cands = (resp.json() or {}).get("candidates") or []
-            raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, dict):
-                return parsed
+        cands = res_json.get("candidates") or []
+        raw_txt = cands[0].get("content", {}).get("parts", [{}])[0].get("text", "{}") if cands else "{}"
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE).strip()
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
     except Exception:
         pass
     return {"overall_opinion": interview_memo, "polished_onsite": {}}
@@ -1744,7 +1865,7 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
         visit_date=target["방문예정일"],
         item_obj=item_obj,
     )
-    try:
+        try:
         ai_res = analyze_uploaded_files_with_gemini(prompt, [(raw_bytes, body.mime_type)])
     except Exception as ai_exc:
         ai_res = {
@@ -1753,9 +1874,10 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
             "earned_score": int(item_obj["weight"]),
             "max_score": int(item_obj["weight"]),
             "detected_doc_date": "미확인",
-            "summary_reason": f"드라이브 저장 완료 (자동 판독 일시 지연 — 담당자 육안 확인 예정: {str(ai_exc)[:70]})",
+            "summary_reason": f"드라이브 저장 완료 (자동 판독 일시 지연 — 담당자 육안 확인 예정: {str(ai_exc)[:260]})",
             "audit_deduction_note": "",
         }
+
 
     with _SHEET_WRITE_LOCK:
         raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
