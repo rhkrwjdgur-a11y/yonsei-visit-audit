@@ -1,6 +1,8 @@
 # ==============================================================================
 # [api/index.py]
 # 연세유업 협력업체 방문점검 AX 통합 백엔드 엔진 (별도 Vercel 프로젝트용)
+# - Vercel 리라이트 경로 자동 복원 미들웨어 탑재
+# - 환경변수 미설정 상태에서도 관리자 로그인(2082) 및 UI 미리보기/환경진단 지원
 # - Google Sheets 4개 탭 자동 생성/연동 + Google Drive 업체별 폴더링 업로드
 # - Gemini Vision 사전서류 결함(불일치·기한경과·결재누락) 정밀 판독 & 1차 이력 보존
 # - 담당자 수동 개시형 초기 안내메일 + Vercel Cron 일일 미제출 자동 독촉 + 보완 요청 메일
@@ -16,12 +18,12 @@ import smtplib
 import threading
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from email.mime.application import MIMEApplication
+from datetime import datetime, timezone, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qsl, quote, urlencode
 
 import gspread
 import openpyxl
@@ -32,7 +34,7 @@ from PIL import Image as PilImage
 import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, Request as FastAPIRequest
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2.credentials import Credentials as OAuthCredentials
 from google.oauth2.service_account import Credentials as ServiceAccountCredentials
@@ -64,9 +66,36 @@ except ImportError:
     )
 
 # ==============================================================================
-# 0. 기본 상수 · KST 시간 · 시트 탭 스키마 정의
+# 0. FastAPI 앱 & Vercel 경로 복원 미들웨어
 # ==============================================================================
-app = FastAPI(title="Yonsei Visit Pre-Audit AX API", version="1.0.0")
+app = FastAPI(title="Yonsei Visit Pre-Audit AX API", version="1.1.0")
+
+
+class VercelPathRestoreMiddleware:
+    def __init__(self, app_inner):
+        self.app = app_inner
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            raw_qs = (scope.get("query_string") or b"").decode("utf-8", errors="ignore")
+            if "__vc_path=" in raw_qs:
+                pairs = parse_qsl(raw_qs, keep_blank_values=True)
+                vc_path = ""
+                kept_pairs = []
+                for k, v in pairs:
+                    if k == "__vc_path":
+                        vc_path = v
+                    else:
+                        kept_pairs.append((k, v))
+                if vc_path:
+                    if not vc_path.startswith("/"):
+                        vc_path = "/" + vc_path
+                    scope = dict(scope)
+                    scope["path"] = vc_path
+                    scope["raw_path"] = vc_path.encode("utf-8")
+                    scope["query_string"] = urlencode(kept_pairs).encode("utf-8")
+        await self.app(scope, receive, send)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,6 +104,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+app.add_middleware(VercelPathRestoreMiddleware)
 
 KST_TZ = timezone(timedelta(hours=9))
 
@@ -128,6 +158,24 @@ _DRIVE_FOLDER_CACHE: Dict[str, str] = {"root_id": ""}
 _ITEMS_MASTER_CACHE: Dict[str, Any] = {"ts": 0.0, "items": None}
 
 
+def get_env_health_status() -> Dict[str, bool]:
+    has_creds = bool(os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip())
+    has_sheet = bool(os.environ.get("VISIT_AUDIT_SHEET_ID", "").strip())
+    has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    has_mail = bool(
+        ((os.environ.get("SMTP_EMAIL") or os.environ.get("PATIENT_TRACE_SMTP_USER"))
+         and (os.environ.get("SMTP_PASSWORD") or os.environ.get("PATIENT_TRACE_SMTP_PASS")))
+        or os.environ.get("GAS_MAIL_WEBHOOK_URL")
+        or os.environ.get("PATIENT_TRACE_GAS_URL")
+    )
+    return {
+        "GOOGLE_CREDENTIALS_JSON": has_creds,
+        "VISIT_AUDIT_SHEET_ID": has_sheet,
+        "GEMINI_API_KEY": has_gemini,
+        "MAIL_SENDER": has_mail,
+    }
+
+
 # ==============================================================================
 # 1. Google Sheets / Drive 인증 및 공통 재시도 유틸리티
 # ==============================================================================
@@ -147,7 +195,7 @@ def api_call_with_retry(func, *args, **kwargs):
 def create_google_credentials():
     raw_cred = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
     if not raw_cred:
-        raise RuntimeError("환경변수 GOOGLE_CREDENTIALS_JSON 이 설정되지 않았습니다.")
+        raise RuntimeError("환경변수 GOOGLE_CREDENTIALS_JSON 이 아직 설정되지 않았습니다.")
     info = json.loads(raw_cred)
     if "refresh_token" in info and "client_id" in info:
         with _TOKEN_LOCK:
@@ -188,7 +236,9 @@ def get_drive_bearer_token() -> str:
 def open_visit_spreadsheet():
     raw_id = os.environ.get("VISIT_AUDIT_SHEET_ID", "").strip()
     if not raw_id:
-        raise HTTPException(status_code=500, detail="환경변수 VISIT_AUDIT_SHEET_ID 가 설정되지 않았습니다.")
+        raise HTTPException(status_code=500, detail="Vercel 환경변수 VISIT_AUDIT_SHEET_ID 를 먼저 설정해 주세요.")
+    if not os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip():
+        raise HTTPException(status_code=500, detail="Vercel 환경변수 GOOGLE_CREDENTIALS_JSON 을 먼저 설정해 주세요.")
     m = re.search(r"/spreadsheets/d/([a-zA-Z0-9\-_]+)", raw_id)
     sheet_id = m.group(1) if m else raw_id
     creds = create_google_credentials()
@@ -718,7 +768,6 @@ def compute_visit_scorecard(
                         })
                 else:
                     earned = 0.0
-                    badge = "미제출"
                     note = f"{it['title']} 사전 증빙서류 미제출"
                     alert_items.append({
                         "item_id": iid, "section": scode, "title": it["title"],
@@ -752,7 +801,6 @@ def compute_visit_scorecard(
                             "car_photo_url": s_row.get("개선사진URL", ""),
                         })
                 else:
-                    # 현장 방문 입력 전에는 만점 기준으로 가집계하되 미점검 표시
                     earned = w
                 earned_weight += earned
                 section_details[scode].append({
@@ -797,7 +845,6 @@ def build_visit_report_xlsx_bytes(
     ws_cover.title = "심사결과보고서"
 
     thin_side = Side(border_style="thin", color="94A3B8")
-    med_navy = Side(border_style="medium", color="002659")
     border_all = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
     fill_hdr = PatternFill("solid", fgColor="D9E1F2")
@@ -815,7 +862,6 @@ def build_visit_report_xlsx_bytes(
     except Exception:
         profile = {}
 
-    # --- [표지] 심사결과보고서 구성 (연세포털 기안 표지와 100% 동일 레이아웃) ---
     ws_cover.merge_cells("A1:D1")
     ws_cover["A1"] = "협력업체 방문 점검 보고서"
     ws_cover["A1"].font = font_title
@@ -833,7 +879,6 @@ def build_visit_report_xlsx_bytes(
                 if align:
                     c.alignment = align
 
-    # 1) 점검 현황
     ws_cover.merge_cells("A3:D3")
     ws_cover["A3"] = "점검 현황"
     _style_range(ws_cover, "A3:D3", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
@@ -854,7 +899,6 @@ def build_visit_report_xlsx_bytes(
         ws_cover[f"A{idx}"].font = font_lbl
         ws_cover[f"C{idx}"].font = font_lbl
 
-    # 2) 점검 결과
     ws_cover.merge_cells("A9:D9")
     ws_cover["A9"] = "점검 결과"
     _style_range(ws_cover, "A9:D9", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
@@ -897,7 +941,6 @@ def build_visit_report_xlsx_bytes(
     ws_cover["A14"].fill = fill_sub
     ws_cover["A14"].font = font_lbl
 
-    # 3) 협력회사 주요 정보
     ws_cover.merge_cells("A16:D16")
     ws_cover["A16"] = "협력회사 주요 정보"
     _style_range(ws_cover, "A16:D16", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
@@ -920,7 +963,6 @@ def build_visit_report_xlsx_bytes(
         ws_cover[f"A{idx}"].font = font_lbl
         ws_cover[f"C{idx}"].font = font_lbl
 
-    # 4) 종합의견
     ws_cover.merge_cells("A24:D24")
     ws_cover["A24"] = "종합의견"
     _style_range(ws_cover, "A24:D24", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
@@ -940,7 +982,6 @@ def build_visit_report_xlsx_bytes(
     ws_cover.column_dimensions["C"].width = 18
     ws_cover.column_dimensions["D"].width = 36
 
-    # --- [세부 시트 1~6] 영역별 체크리스트 + 지적사항 + 근거사진 자동 삽입 + 개선사항(CAR) ---
     for sec in AUDIT_SECTIONS:
         scode = sec["code"]
         if sec_scores.get(scode) is None:
@@ -991,7 +1032,6 @@ def build_visit_report_xlsx_bytes(
             ])
 
             has_embedded_img = False
-            # 현장 촬영 근거사진 셀(H열) 자동 리사이징 삽입
             if photo_fids:
                 raw_img = download_drive_file_bytes(photo_fids[0])
                 if raw_img:
@@ -1007,7 +1047,6 @@ def build_visit_report_xlsx_bytes(
                     except Exception:
                         pass
 
-            # 협력업체 개선 회신 사진 셀(J열) 자동 리사이징 삽입
             if car_pfid:
                 raw_cimg = download_drive_file_bytes(car_pfid)
                 if raw_cimg:
@@ -1042,6 +1081,16 @@ def build_visit_report_xlsx_bytes(
 # ==============================================================================
 # 7. FastAPI 요청 모델 및 엔드포인트 구현
 # ==============================================================================
+class AdminLoginPayload(BaseModel):
+    password: str
+
+
+class PartnerLookupPayload(BaseModel):
+    access_code: Optional[str] = ""
+    company_name: Optional[str] = ""
+    manager_email: Optional[str] = ""
+
+
 class CreateSchedulePayload(BaseModel):
     vendor_code: Optional[str] = ""
     company_name: str
@@ -1098,7 +1147,7 @@ class AdminDocOverridePayload(BaseModel):
 
 class OnsiteSavePayload(BaseModel):
     visit_id: str
-    items: List[Dict[str, Any]]  # [{item_id, earned_score, memo, formal_note, new_photos:[{file_name, mime_type, base64_data}]}]
+    items: List[Dict[str, Any]]
     auto_fail: bool = False
     interview_memo: str = ""
     run_ai_polish: bool = True
@@ -1115,6 +1164,10 @@ class PartnerCarSubmitPayload(BaseModel):
     photo_base64: Optional[str] = ""
 
 
+class TokenOnlyPayload(BaseModel):
+    token: str
+
+
 def _resolve_base_url(req: FastAPIRequest) -> str:
     env_u = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     if env_u:
@@ -1126,11 +1179,14 @@ def _resolve_base_url(req: FastAPIRequest) -> str:
 
 @app.get("/api/meta/config")
 def api_get_meta_config():
-    try:
-        sh = open_visit_spreadsheet()
-        custom_master = load_custom_master_checklist(sh, force=False)
-    except Exception:
-        custom_master = MASTER_CHECKLIST
+    env_st = get_env_health_status()
+    custom_master = MASTER_CHECKLIST
+    if env_st["GOOGLE_CREDENTIALS_JSON"] and env_st["VISIT_AUDIT_SHEET_ID"]:
+        try:
+            sh = open_visit_spreadsheet()
+            custom_master = load_custom_master_checklist(sh, force=False)
+        except Exception:
+            custom_master = MASTER_CHECKLIST
     return {
         "ok": True,
         "sections": AUDIT_SECTIONS,
@@ -1139,18 +1195,46 @@ def api_get_meta_config():
         "cover_fields": COVER_PROFILE_FIELDS,
         "grade_criteria": GRADE_CRITERIA_TEXT,
         "master_checklist": custom_master,
+        "env_status": env_st,
     }
+
+
+@app.post("/api/admin/login")
+def api_admin_login(body: AdminLoginPayload):
+    expected = os.environ.get("ADMIN_PASSWORD", "2082").strip()
+    if not body.password or body.password.strip() != expected:
+        raise HTTPException(status_code=401, detail="관리자 비밀번호가 일치하지 않습니다.")
+    return {"ok": True, "env_status": get_env_health_status()}
 
 
 @app.get("/api/admin/dashboard")
 def api_admin_dashboard(_adm: bool = Depends(verify_admin_pw)):
-    sh = open_visit_spreadsheet()
-    tabs = ensure_all_tabs_initialized(sh)
-    custom_master = load_custom_master_checklist(sh, force=False)
+    env_st = get_env_health_status()
+    if not env_st["GOOGLE_CREDENTIALS_JSON"] or not env_st["VISIT_AUDIT_SHEET_ID"]:
+        return {
+            "ok": True,
+            "db_ready": False,
+            "db_error": "아직 Vercel 환경변수(GOOGLE_CREDENTIALS_JSON, VISIT_AUDIT_SHEET_ID)가 설정되지 않았습니다. 환경변수 등록 전에도 UI 및 항목 구성을 미리 확인하실 수 있습니다.",
+            "env_status": env_st,
+            "visits": [],
+        }
 
-    sched_rows = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
-    doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
-    site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+    try:
+        sh = open_visit_spreadsheet()
+        tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+
+        sched_rows = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+        doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+        site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
+    except Exception as exc:
+        return {
+            "ok": True,
+            "db_ready": False,
+            "db_error": f"구글 시트 DB 연결 실패 (시트 ID 및 편집자 공유 권한을 확인해 주세요): {exc}",
+            "env_status": env_st,
+            "visits": [],
+        }
 
     enriched_list = []
     for s in sched_rows:
@@ -1180,7 +1264,50 @@ def api_admin_dashboard(_adm: bool = Depends(verify_admin_pw)):
         })
 
     enriched_list.sort(key=lambda x: x["schedule"].get("방문예정일", ""), reverse=True)
-    return {"ok": True, "visits": enriched_list}
+    return {"ok": True, "db_ready": True, "db_error": "", "env_status": env_st, "visits": enriched_list}
+
+
+@app.post("/api/partner/lookup")
+def api_partner_lookup(body: PartnerLookupPayload):
+    env_st = get_env_health_status()
+    if not env_st["GOOGLE_CREDENTIALS_JSON"] or not env_st["VISIT_AUDIT_SHEET_ID"]:
+        raise HTTPException(status_code=503, detail="현재 시스템 초기 설정 중입니다. 안내 메일에 포함된 전용 링크로 접속해 주십시오.")
+
+    sh = open_visit_spreadsheet()
+    tabs = ensure_all_tabs_initialized(sh)
+    sched_rows = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+
+    code_in = (body.access_code or "").strip()
+    if code_in:
+        if "token=" in code_in:
+            m = re.search(r"token=([a-zA-Z0-9]+)", code_in)
+            if m:
+                code_in = m.group(1)
+        hit = next(
+            (r for r in sched_rows if r.get("접속토큰") == code_in or (len(code_in) >= 6 and r.get("접속토큰", "").startswith(code_in.lower()))),
+            None,
+        )
+        if hit:
+            return {"ok": True, "token": hit["접속토큰"], "company_name": hit["업체명"]}
+        raise HTTPException(status_code=404, detail="일치하는 접속코드를 찾을 수 없습니다. 안내 메일의 링크 또는 코드를 다시 확인해 주세요.")
+
+    comp_in = re.sub(r"[\s()㈜주식회사유한회사]+", "", (body.company_name or "")).lower()
+    email_in = (body.manager_email or "").strip().lower()
+    if not comp_in or not email_in:
+        raise HTTPException(status_code=400, detail="접속코드를 입력하거나, 업체명과 안내받은 담당자 이메일을 모두 입력해 주세요.")
+
+    candidates = []
+    for r in sched_rows:
+        r_comp = re.sub(r"[\s()㈜주식회사유한회사]+", "", r.get("업체명", "")).lower()
+        r_emails = [e.strip().lower() for e in re.split(r"[,;]+", r.get("담당자이메일", "")) if e.strip()]
+        if (comp_in in r_comp or r_comp in comp_in) and email_in in r_emails:
+            candidates.append(r)
+
+    if not candidates:
+        raise HTTPException(status_code=404, detail="등록된 방문점검 일정과 일치하는 업체명·담당자 이메일 정보가 없습니다.")
+
+    candidates.sort(key=lambda x: x.get("방문예정일", ""), reverse=True)
+    return {"ok": True, "token": candidates[0]["접속토큰"], "company_name": candidates[0]["업체명"]}
 
 
 @app.post("/api/admin/schedule/create")
@@ -1210,7 +1337,6 @@ def api_admin_create_schedule(body: CreateSchedulePayload, _adm: bool = Depends(
             folder_id = ""
 
         now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
-        # 핵심 규칙: 생성 직후에는 메일을 자동 발송하지 않고 '안내발송대기' 상태로 세팅하여 담당자가 항목 확인 후 발송 버튼을 누르게 함
         new_rec = {
             "방문ID": vid,
             "거래처코드": (body.vendor_code or "").strip(),
@@ -1306,8 +1432,10 @@ def api_admin_send_mail(body: SendMailActionPayload, req: FastAPIRequest, _adm: 
             raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
 
         base_url = _resolve_base_url(req)
-        portal_link = f"{base_url}/?token={target['접속토큰']}"
-        car_link = f"{base_url}/?token={target['접속토큰']}&mode=car"
+        tok = target["접속토큰"]
+        short_code = tok[:8].upper()
+        portal_link = f"{base_url}/?token={tok}"
+        car_link = f"{base_url}/?token={tok}&mode=car"
         comp_nm = target["업체명"]
         to_email = target["담당자이메일"]
         sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
@@ -1329,7 +1457,8 @@ def api_admin_send_mail(body: SendMailActionPayload, req: FastAPIRequest, _adm: 
                 귀사의 현장 방문점검(예정일: <b>{target['방문예정일']}</b>)을 신속하고 효율적으로 진행하기 위해, 단순 확인 서류를 사전에 온라인 포털로 접수받고 있습니다.</p>
                 {f"<p style='background:#FFFBEB;padding:10px 12px;border-left:4px solid #D97706;'>{body.custom_message}</p>" if body.custom_message else ""}
                 <p>■ <b>사전 서류 등록 기한:</b> <span style="color:#B91C1C;font-weight:800;">{target['서류제출기한']}까지</span><br>
-                ■ <b>전용 업로드 포털 링크:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">여기를 클릭하여 사전점검 포털 접속하기</a></p>
+                ■ <b>전용 업로드 포털 바로가기:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">여기를 클릭하여 사전점검 포털 접속하기</a><br>
+                ■ <b>메인 포털 직접 입장 시 접속코드:</b> <code>{short_code}</code></p>
                 <div style="background:#F8FAFC;border:1px solid #E2E8F0;padding:14px;border-radius:8px;margin-top:14px;">
                   <div style="font-weight:800;margin-bottom:8px;color:#002659;">[귀사 맞춤 사전 제출 대상 항목 ({len(pre_items)}개)]</div>
                   <ul style="margin:0;padding-left:18px;font-size:13px;">{li_html}</ul>
@@ -1355,7 +1484,7 @@ def api_admin_send_mail(body: SendMailActionPayload, req: FastAPIRequest, _adm: 
               예정된 현장 방문점검(<b>{target['방문예정일']}</b>)을 위한 사전 서류 등록이 아직 완료되지 않아 리마인드 메일 드립니다.</p>
               <p>• <b>현재 진행 현황:</b> 전체 {sc['pre_total_cnt']}개 항목 중 <b>{sc['pre_submitted_cnt']}개 업로드 완료 (미제출 {missing_cnt}개)</b><br>
               • <b>제출 기한:</b> <b>{target['서류제출기한']}</b><br>
-              • <b>전용 포털 바로가기:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">{portal_link}</a></p>
+              • <b>전용 포털 바로가기:</b> <a href="{portal_link}" style="color:#0052B4;font-weight:800;">{portal_link}</a> (접속코드: <code>{short_code}</code>)</p>
               <p>기한 내 사전 등록이 완료되어야 정상적인 방문점검 진행이 가능하오니 신속한 협조 부탁드립니다.</p>
             </div>
             """
@@ -1434,6 +1563,10 @@ def api_admin_send_mail(body: SendMailActionPayload, req: FastAPIRequest, _adm: 
 # ==============================================================================
 @app.get("/api/cron/daily-remind")
 def api_cron_daily_remind(req: FastAPIRequest):
+    env_st = get_env_health_status()
+    if not env_st["GOOGLE_CREDENTIALS_JSON"] or not env_st["VISIT_AUDIT_SHEET_ID"]:
+        return {"ok": True, "skipped": True, "reason": "환경변수 미설정"}
+
     sh = open_visit_spreadsheet()
     tabs = ensure_all_tabs_initialized(sh)
     custom_master = load_custom_master_checklist(sh, force=False)
@@ -1450,7 +1583,6 @@ def api_cron_daily_remind(req: FastAPIRequest):
     sent_companies = []
 
     for s in sched_list:
-        # 관리자가 초기 안내 메일 보내기를 아직 안 누른 건('안내발송대기')은 절대 독촉하지 않음!
         if not s.get("초기안내발송일시", "").strip():
             continue
         if s.get("진행상태") not in ("사전제출진행중", "서류보완요청중"):
@@ -1495,11 +1627,11 @@ def api_cron_daily_remind(req: FastAPIRequest):
 
 
 # ==============================================================================
-# 9. 협력업체 토큰 접속 포털 API (사전 프로필 · 실시간 파일 업로드/AI채점 · 최종제출 · CAR)
+# 9. 협력업체 토큰 접속 포털 API
 # ==============================================================================
 @app.get("/api/partner/session")
 def api_partner_get_session(token: str):
-    if not token or len(token.strip()) < 10:
+    if not token or len(token.strip()) < 6:
         raise HTTPException(status_code=400, detail="유효하지 않은 접속 토큰입니다.")
 
     sh = open_visit_spreadsheet()
@@ -1507,7 +1639,11 @@ def api_partner_get_session(token: str):
     custom_master = load_custom_master_checklist(sh, force=False)
 
     sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
-    target = next((r for r in sched_list if r.get("접속토큰") == token.strip()), None)
+    tok_clean = token.strip()
+    target = next(
+        (r for r in sched_list if r.get("접속토큰") == tok_clean or (len(tok_clean) >= 6 and r.get("접속토큰", "").startswith(tok_clean.lower()))),
+        None,
+    )
     if not target:
         raise HTTPException(status_code=404, detail="접속 링크가 만료되었거나 존재하지 않는 점검 일정입니다.")
 
@@ -1530,6 +1666,7 @@ def api_partner_get_session(token: str):
 
     return {
         "ok": True,
+        "token": target["접속토큰"],
         "visit_id": target["방문ID"],
         "company_name": target["업체명"],
         "partner_type": p_type,
@@ -1677,10 +1814,6 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
     return {"ok": True, "doc_log": new_doc_row}
 
 
-class TokenOnlyPayload(BaseModel):
-    token: str
-
-
 @app.post("/api/partner/complete-preaudit")
 def api_partner_complete_preaudit(body: TokenOnlyPayload):
     with _SHEET_WRITE_LOCK:
@@ -1705,7 +1838,6 @@ def api_partner_complete_preaudit(body: TokenOnlyPayload):
         target["수정일시"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
         save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
 
-        # 식품안전팀 담당자에게 사전 제출 완료 및 AI 알람 요약 메일 통지
         if DEFAULT_ADMIN_EMAIL:
             subj = f"[사전서류 접수완료] {target['업체명']} — AI 알람 {sc['alert_cnt']}건 / 방문예정 {target['방문예정일']}"
             al_html = "".join([f"<li><b>[{a['badge']}] {a['title']}</b>: {a['reason']}</li>" for a in sc["alerts"]]) or "<li>전 항목 AI 적합 통과 (즉시 현장 방문 가능)</li>"
@@ -1772,7 +1904,7 @@ def api_partner_submit_car(body: PartnerCarSubmitPayload):
 
 
 # ==============================================================================
-# 10. 심사원 관제: 사전서류 점수/감점 확정 + 현장 사진·인터뷰 마감 + 엑셀 보고서 다운로드
+# 10. 심사원 관제: 사전서류 점수 확정 + 현장 사진·인터뷰 마감 + 엑셀 보고서 다운로드
 # ==============================================================================
 @app.post("/api/admin/doc/override")
 def api_admin_override_doc(body: AdminDocOverridePayload, _adm: bool = Depends(verify_admin_pw)):
@@ -1874,7 +2006,6 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
             else:
                 site_list.append(row_payload)
 
-        # AI 정식 문장화 및 표지 '종합의견' 자동 생성
         try:
             prof = json.loads(target.get("표지프로필JSON") or "{}")
         except Exception:
@@ -1944,7 +2075,6 @@ def api_admin_download_excel(visit_id: str, pw: str = ""):
     dt_short = re.sub(r"[^0-9]", "", target.get("방문예정일", ""))[2:8] or now_kst().strftime("%y%m%d")
     safe_comp = re.sub(r'[\\/:*?"<>|]+', "_", target["업체명"])
     filename_kr = f"{dt_short} [연세유업]협력업체 방문 점검 보고서_{safe_comp}.xlsx"
-    from urllib.parse import quote
     encoded_fn = quote(filename_kr)
 
     return StreamingResponse(
@@ -1954,13 +2084,10 @@ def api_admin_download_excel(visit_id: str, pw: str = ""):
     )
 
 
-# ==============================================================================
-# 11. 단일 프론트엔드 HTML 서빙 (업체 토큰 링크 & 관리자 화면 통합)
-# ==============================================================================
 @app.get("/{full_path:path}")
 def serve_spa_frontend(full_path: str):
     if full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="API endpoint not found")
+        raise HTTPException(status_code=404, detail=f"API endpoint not found: /{full_path}")
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for cand in (
         os.path.join(base_dir, "public", "index.html"),
