@@ -1338,7 +1338,7 @@ function renderAdminPreDocTab(sel) {
           ⚠️ 미비·불일치 서류 보완요청 발송 (${sc.alert_cnt}건)
         </button>
         <button class="btn btn-ok" style="margin-left:auto;" onclick="switchAdminTab('onsite', '${esc(s.방문ID)}')">
-          📸 현장 방문 점검 모드로 이동 ›
+          📸 현장 방문 점검 모드로 이동 (미제출 ${sc.unsubmitted_pre_cnt || 0}건 현장확인) ›
         </button>
       </div>
 
@@ -1346,36 +1346,60 @@ function renderAdminPreDocTab(sel) {
         const log = it.log || {};
         const hasLog = Boolean(log.항목ID);
         const code = log.AI판정코드 || '';
-        const stCls = !hasLog ? '' : (code === 'PASS' ? 'st-pass' : (code === 'WARN_PARTIAL' ? 'st-warn' : 'st-err'));
-        const curNote = log.관리자확정지적문구 || log.보고서지적문구 || '';
+        const isNa = Boolean(it.is_na);
+        const isRec = Boolean(it.is_recommend);
+        const stCls = isNa ? '' : (!hasLog ? '' : (isRec ? 'st-warn' : (code === 'PASS' && it.earned >= it.max ? 'st-pass' : (code === 'WARN_PARTIAL' ? 'st-warn' : 'st-err'))));
+        const curNote = (log.관리자확정지적문구 || log.보고서지적문구 || '').replace(/^\[점수\s*미반영\]\s*/, '');
+
+        let selMode = 'NA';
+        if (isNa) selMode = 'NA';
+        else if (isRec) selMode = 'RECOMMEND';
+        else if (!hasLog) selMode = 'NA';
+        else if (Number(it.earned) >= Number(it.max)) selMode = 'FULL';
+        else if (Number(it.earned) > 0) selMode = 'HALF';
+        else selMode = 'ZERO';
+
+        let statusBadge = '<span class="badge b-warn">⏳ 미제출 (현장확인 대기)</span>';
+        if (isNa) statusBadge = '<span class="badge b-gray">🚫 해당없음 (모수 제외)</span>';
+        else if (isRec) statusBadge = '<span class="badge b-warn">📌 점수미반영 권고 (CAR 포함)</span>';
+        else if (hasLog) statusBadge = aiAlertBadgeHtml(code, log.AI알람배지);
 
         return `
-          <div class="doc-item-card ${stCls}">
+          <div class="doc-item-card ${stCls}" style="${isNa ? 'opacity:0.68; background:#F8FAFC;' : ''}">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <div>
                 <strong>${idx + 1}. ${esc(it.title)}</strong>
-                <span style="font-size:12px; color:var(--muted); margin-left:6px;">(배점 ${it.max}점 / 현재 반영 ${it.earned}점)</span>
-                ${hasLog ? aiAlertBadgeHtml(code, log.AI알람배지) : '<span class="badge b-gray">미제출</span>'}
+                <span style="font-size:12px; color:var(--muted); margin-left:6px;">
+                  ${isNa ? '(해당없음 · 배점 모수 제외)' : `(배점 ${it.max}점 / 현재 반영 ${it.earned}점)`}
+                </span>
+                ${statusBadge}
               </div>
               ${hasLog && log.드라이브뷰어URL ? `<a href="${esc(log.드라이브뷰어URL)}" target="_blank" class="btn btn-sm">📄 제출파일 열람 (${esc(log.파일명)}) ↗</a>` : ''}
             </div>
 
-            ${hasLog ? `
+            ${hasLog && !isNa ? `
               <div style="margin-top:8px; font-size:13px; color:var(--sub);">
-                • <b>AI 판독 사유 (인식날짜: ${esc(log.문서확인일자 || '-')} / ${esc(log.제출회차 || '1')}차 제출):</b> ${esc(log.AI판독사유)}
+                • <b>판독/확인 내역 (확인일자: ${esc(log.문서확인일자 || '-')} / ${esc(log.제출회차 || '1')}):</b> ${esc(log.AI판독사유)}
               </div>
               ${log['1차결함이력'] ? `<div style="margin-top:4px; font-size:12px; color:#B45309; font-weight:700;">• 보존된 1차 결함 이력: ${esc(log['1차결함이력'])}</div>` : ''}
-              <div style="margin-top:10px; display:grid; grid-template-columns:130px 1fr auto; gap:8px; align-items:center;">
-                <select class="form-select" id="ov_sc_${esc(it.item_id)}" style="padding:6px 8px; font-size:12.5px;">
-                  <option value="${it.max}" ${Number(it.earned) === Number(it.max) ? 'selected' : ''}>만점 (${it.max}점)</option>
-                  <option value="${Math.round(it.max * 0.5)}" ${Number(it.earned) === Math.round(it.max * 0.5) ? 'selected' : ''}>부분감점 (${Math.round(it.max * 0.5)}점)</option>
-                  <option value="0" ${Number(it.earned) === 0 ? 'selected' : ''}>부적합 (0점)</option>
-                </select>
-                <input type="text" class="form-input" id="ov_nt_${esc(it.item_id)}" style="padding:6px 10px; font-size:12.5px;"
-                  value="${esc(curNote)}" placeholder="감점 확정 시 최종 보고서 '개선요청'란에 들어갈 지적 문구" />
-                <button class="btn btn-sm btn-primary" onclick="saveAdminDocOverride('${esc(s.방문ID)}', '${esc(it.item_id)}')">점수·지적 확정</button>
+            ` : (!hasLog ? `
+              <div style="margin-top:6px; font-size:12.5px; color:var(--muted);">
+                • 사전 미제출 항목입니다. 비대상 업체라면 바로 [해당없음(N/A)]으로 확정하거나, 현장 방문 시 [현장 모바일 촬영] 탭에서 실물 확인·촬영 처리할 수 있습니다.
               </div>
-            ` : ''}
+            ` : '')}
+
+            <div style="margin-top:10px; display:grid; grid-template-columns:220px 1fr auto; gap:8px; align-items:center;">
+              <select class="form-select" id="ov_sc_${esc(it.item_id)}" style="padding:6px 8px; font-size:12.5px; font-weight:700;">
+                <option value="FULL" ${selMode === 'FULL' ? 'selected' : ''}>만점 적합 (${it.max}점 · CAR 제외)</option>
+                <option value="RECOMMEND" ${selMode === 'RECOMMEND' ? 'selected' : ''}>[점수 미반영] 권고 (${it.max}점 · CAR 포함)</option>
+                <option value="HALF" ${selMode === 'HALF' ? 'selected' : ''}>부분감점 (${Math.round(it.max * 0.5)}점 · CAR 포함)</option>
+                <option value="ZERO" ${selMode === 'ZERO' ? 'selected' : ''}>미구비·부적합 (0점 · CAR 포함)</option>
+                <option value="NA" ${selMode === 'NA' ? 'selected' : ''}>해당없음 (N/A · 평가모수 제외)</option>
+              </select>
+              <input type="text" class="form-input" id="ov_nt_${esc(it.item_id)}" style="padding:6px 10px; font-size:12.5px;"
+                value="${esc(curNote)}" placeholder="감점·권고 시 보고서 '개선요청' 문구 (해당없음 선택 시 사유 선택입력)" />
+              <button class="btn btn-sm btn-primary" onclick="saveAdminDocOverride('${esc(s.방문ID)}', '${esc(it.item_id)}', ${Number(it.max)})">판정 확정</button>
+            </div>
           </div>
         `;
       }).join('')}
@@ -1388,7 +1412,7 @@ async function triggerAdminMail(visitId, mailType) {
     INIT_INVITE: '초기 사전점검 안내 메일을 발송하고 점검을 개시하시겠습니까?',
     REMIND: '미제출 리마인드 독촉 메일을 즉시 발송하시겠습니까?',
     SUPPLEMENT_REQ: 'AI가 감지한 미비·불일치·기한경과 항목에 대해 보완 요청 메일을 발송하시겠습니까?',
-    CAR_REQ: '협력업체에 방문점검 지적사항 개선대책(CAR) 회신 요청 메일을 발송하시겠습니까?'
+    CAR_REQ: '협력업체에 확정된 개선요청(CAR) 항목에 대한 개선대책 회신 요청 메일을 발송하시겠습니까?'
   };
   if (!confirm(labelMap[mailType] || '메일을 발송하시겠습니까?')) return;
   try {
@@ -1404,13 +1428,28 @@ async function triggerAdminMail(visitId, mailType) {
   }
 }
 
-async function saveAdminDocOverride(visitId, itemId) {
-  const scVal = Number(document.getElementById(`ov_sc_${itemId}`).value);
+async function saveAdminDocOverride(visitId, itemId, maxScore) {
+  const modeVal = document.getElementById(`ov_sc_${itemId}`).value;
   const ntVal = document.getElementById(`ov_nt_${itemId}`).value.trim();
+  const maxW = Number(maxScore || 10);
+
+  const isNa = modeVal === 'NA';
+  const isRecommend = modeVal === 'RECOMMEND';
+  let numScore = maxW;
+  if (modeVal === 'HALF') numScore = Math.round(maxW * 0.5);
+  else if (modeVal === 'ZERO' || modeVal === 'NA') numScore = 0;
+
   try {
     const res = await apiFetch('/api/admin/doc/override', {
       method: 'POST',
-      body: JSON.stringify({ visit_id: visitId, item_id: itemId, override_score: scVal, override_note: ntVal })
+      body: JSON.stringify({
+        visit_id: visitId,
+        item_id: itemId,
+        override_score: numScore,
+        override_note: ntVal,
+        is_na: isNa,
+        is_recommend: isRecommend
+      })
     });
     await loadAdminDashboard();
     showToast(res.message);
@@ -1423,17 +1462,91 @@ function renderAdminOnSiteTab(sel) {
   if (!sel) return `<div class="card">등록된 방문점검 일정이 없습니다.</div>`;
   const s = sel.schedule;
   const sc = sel.scorecard;
+  const prof = sel.profile || {};
+
+  const preCheckItems = [];
   const siteItems = [];
   Object.values(sc.section_details || {}).forEach(arr => {
-    arr.forEach(it => { if (it.stage === 'ON_SITE') siteItems.push(it); });
+    arr.forEach(it => {
+      if (it.stage === 'ON_SITE') {
+        siteItems.push(it);
+      } else if (it.stage === 'PRE_DOC' && (it.is_unsubmitted || (it.log && it.log.제출회차 === '현장확인'))) {
+        preCheckItems.push(it);
+      }
+    });
   });
 
+  const preCheckSectionHtml = preCheckItems.length > 0 ? `
+    <div class="card" style="border:1.5px solid #F59E0B; background:#FFFDF5; margin-bottom:16px;">
+      <div class="card-hdr" style="border-bottom-color:#FDE68A;">
+        <div>
+          <div class="card-title" style="color:#92400E;">📂 STEP 1. 사전 미제출 서류 현장 확인 (${preCheckItems.length}건)</div>
+          <div style="font-size:12.5px; color:#78350F; margin-top:2px;">
+            현장에서 비대상 공정이면 <b>[해당없음(N/A)]</b>(모수·CAR 제외), 서류 실물이 비치되어 있으면 <b>[사진 촬영 / 현장확인 적합]</b>, 실제 미구비 필수 서류만 <b>[부적합(CAR 포함)]</b>을 선택하세요.
+          </div>
+        </div>
+      </div>
+
+      ${preCheckItems.map((it, idx) => {
+        const log = it.log || {};
+        const savedUrls = (log.이미지직접URL || '').split(',').filter(Boolean);
+        const pendingPhotos = ONSITE_NEW_PHOTOS[it.item_id] || [];
+        const secObj = (META_CONFIG.sections || []).find(x => x.code === it.section) || {};
+        const isResolved = Boolean(log.항목ID);
+        const curStateLbl = it.is_na
+          ? '해당없음(모수제외)'
+          : (it.is_recommend ? '점수미반영 권고' : (it.earned >= it.max ? `현장확인 적합(${it.max}점)` : (it.earned > 0 ? `일부미흡(${it.earned}점)` : '현장미구비(0점·CAR)')));
+        const cleanMemo = (log.관리자확정지적문구 || '').replace(/^\[점수\s*미반영\]\s*/, '');
+
+        return `
+          <div class="doc-item-card ${it.is_na ? '' : (isResolved && it.earned >= it.max && !it.is_recommend ? 'st-pass' : 'st-warn')}" style="background:#FFFFFF;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+              <div style="flex:1; min-width:220px;">
+                <span class="badge b-gray">${esc(secObj.short_name || it.section)}</span>
+                <strong style="font-size:14.5px; color:var(--navy); margin-left:4px;">[사전미제출 ${idx + 1}] ${esc(it.title)} (${it.max}점)</strong>
+                <div style="font-size:12.5px; color:var(--muted); margin-top:3px;">${esc(it.guide)}</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <select class="form-select predoc-site-sel" data-iid="${esc(it.item_id)}" style="width:235px; font-weight:800;">
+                  ${isResolved
+                    ? `<option value="KEEP" selected>✓ 현재 판정 유지 (${esc(curStateLbl)})</option>`
+                    : `<option value="KEEP" selected>⏳ 현장 확인 전 (미제출 대기)</option>`}
+                  <option value="NA">🚫 해당없음 (N/A · 모수 및 CAR 제외)</option>
+                  <option value="PASS">✅ 현장 서류 확인 적합 (${it.max}점 · CAR 제외)</option>
+                  <option value="RECOMMEND">📌 [점수 미반영] 권고 (${it.max}점 · CAR 포함)</option>
+                  <option value="PARTIAL">⚠️ 일부미흡 (${Math.round(it.max * 0.5)}점 · CAR 포함)</option>
+                  <option value="FAIL">🚨 실제 미구비·부적합 (0점 · CAR 포함)</option>
+                </select>
+                <label class="btn btn-primary" style="cursor:pointer;">
+                  <span>📷 서류 촬영</span>
+                  <input type="file" accept="image/*" capture="environment" multiple style="display:none;"
+                    onchange="handleOnsitePhotoCapture('${esc(it.item_id)}', this, true)" />
+                </label>
+              </div>
+            </div>
+
+            <input type="text" class="form-input predoc-site-memo" data-iid="${esc(it.item_id)}"
+              value="${esc(cleanMemo === '현장 확인 결과 해당없음 (평가 모수 제외)' ? '' : cleanMemo)}"
+              placeholder="선택 메모 (미구비·권고 시 개선요청 사항 입력 / 현장 서류 촬영 시 자동 적합 처리)" />
+
+            <div class="thumb-grid">
+              ${savedUrls.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" class="thumb-img" title="저장된 현장 확인 사진" /></a>`).join('')}
+              ${pendingPhotos.map(p => `<img src="${esc(p.base64_data)}" class="thumb-img" style="border:2px solid #2563EB;" title="업로드 대기 새 사진" />`).join('')}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  ` : '';
+
   return `
+    ${preCheckSectionHtml}
+
     <div class="card">
       <div class="card-hdr">
         <div>
-          <div class="card-title">📸 [${esc(s.업체명)}] 현장 라운딩 사진 촬영 &amp; 핵심 인터뷰</div>
-          <div style="font-size:12.5px; color:var(--muted);">현장에서는 사진과 짧은 키워드 메모만 남기세요. 마감 시 AI가 보고서 문장과 표지 종합의견으로 자동 완성합니다.</div>
+          <div class="card-title">📸 ${preCheckItems.length > 0 ? 'STEP 2.' : ''} [${esc(s.업체명)}] 현장 라운딩 점검 (${siteItems.length}개 정예 항목)</div>
+          <div style="font-size:12.5px; color:var(--muted);">문제없는 항목은 기본 [적합]으로 두고, 특이사항이 있는 항목만 감점·권고·해당없음 선택 후 사진과 키워드 메모를 남기세요.</div>
         </div>
         <select class="form-select" style="width:210px; font-weight:800;" onchange="switchAdminTab('onsite', this.value)">
           ${ADMIN_VISITS.map(v => `<option value="${esc(v.schedule.방문ID)}" ${v.schedule.방문ID === s.방문ID ? 'selected' : ''}>${esc(v.schedule.업체명)}</option>`).join('')}
@@ -1445,32 +1558,45 @@ function renderAdminOnSiteTab(sel) {
         const savedUrls = (log.근거사진URL목록 || '').split(',').filter(Boolean);
         const pendingPhotos = ONSITE_NEW_PHOTOS[it.item_id] || [];
         const secObj = (META_CONFIG.sections || []).find(x => x.code === it.section) || {};
+        const isNa = Boolean(it.is_na);
+        const isRec = Boolean(it.is_recommend);
+
+        let selMode = 'FULL';
+        if (isNa) selMode = 'NA';
+        else if (isRec) selMode = 'RECOMMEND';
+        else if (Number(it.earned) === 0) selMode = 'ZERO';
+        else if (Number(it.earned) < Number(it.max)) selMode = 'HALF';
+
+        const cardCls = isNa ? '' : (isRec ? 'st-warn' : (it.earned < it.max ? 'st-err' : 'st-pass'));
+        const cleanMemo = (log.현장간편메모 || log.보고서정식지적문구 || '').replace(/^\[점수\s*미반영\]\s*/, '');
 
         return `
-          <div class="doc-item-card ${it.earned < it.max ? 'st-err' : 'st-pass'}">
+          <div class="doc-item-card ${cardCls}" style="${isNa ? 'opacity:0.68; background:#F8FAFC;' : ''}">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
               <div style="flex:1; min-width:220px;">
                 <span class="badge b-gray">${esc(secObj.short_name || it.section)}</span>
                 <strong style="font-size:15px; color:var(--navy); margin-left:4px;">${idx + 1}. ${esc(it.title)}</strong>
                 <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">${esc(it.guide)}</div>
               </div>
-              <div style="display:flex; gap:6px; align-items:center;">
-                <select class="form-select onsite-score-sel" data-iid="${esc(it.item_id)}" style="width:140px; font-weight:800;">
-                  <option value="${it.max}" ${Number(it.earned) === Number(it.max) ? 'selected' : ''}>적합 (${it.max}점)</option>
-                  <option value="${Math.round(it.max * 0.5)}" ${Number(it.earned) === Math.round(it.max * 0.5) ? 'selected' : ''}>일부미흡 (${Math.round(it.max * 0.5)}점)</option>
-                  <option value="0" ${Number(it.earned) === 0 ? 'selected' : ''}>부적합 (0점)</option>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <select class="form-select onsite-score-sel" data-iid="${esc(it.item_id)}" data-max="${Number(it.max)}" style="width:225px; font-weight:800;">
+                  <option value="FULL" ${selMode === 'FULL' ? 'selected' : ''}>적합 (${it.max}점 · CAR 제외)</option>
+                  <option value="RECOMMEND" ${selMode === 'RECOMMEND' ? 'selected' : ''}>[점수 미반영] 권고 (${it.max}점 · CAR 포함)</option>
+                  <option value="HALF" ${selMode === 'HALF' ? 'selected' : ''}>일부미흡 (${Math.round(it.max * 0.5)}점 · CAR 포함)</option>
+                  <option value="ZERO" ${selMode === 'ZERO' ? 'selected' : ''}>부적합 (0점 · CAR 포함)</option>
+                  <option value="NA" ${selMode === 'NA' ? 'selected' : ''}>해당없음 (N/A · 평가모수 제외)</option>
                 </select>
                 <label class="btn btn-primary" style="cursor:pointer;">
                   <span>📷 사진 촬영/첨부</span>
                   <input type="file" accept="image/*" capture="environment" multiple style="display:none;"
-                    onchange="handleOnsitePhotoCapture('${esc(it.item_id)}', this)" />
+                    onchange="handleOnsitePhotoCapture('${esc(it.item_id)}', this, false)" />
                 </label>
               </div>
             </div>
 
             <input type="text" class="form-input onsite-memo-inp" data-iid="${esc(it.item_id)}"
-              value="${esc(log.현장간편메모 || log.보고서정식지적문구 || '')}"
-              placeholder="한 줄 현장 메모 (예: 계량실 집진기 분진 청소 미흡, 에어컨 곰팡이 확인)" />
+              value="${esc(cleanMemo === '해당없음 (평가 모수 제외)' ? '' : cleanMemo)}"
+              placeholder="한 줄 현장 메모 (감점·권고 시 개선요청 문구로 자동 변환 / 예: 계량실 집진기 분진 청소 미흡)" />
 
             <div class="thumb-grid" id="onsite_thumbs_${esc(it.item_id)}">
               ${savedUrls.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" class="thumb-img" title="저장된 현장사진" /></a>`).join('')}
@@ -1481,9 +1607,27 @@ function renderAdminOnSiteTab(sel) {
       }).join('')}
 
       <div class="card" style="background:#F8FAFC; margin-top:16px;">
-        <div style="font-weight:800; color:var(--navy); margin-bottom:8px;">💬 현장 담당자 인터뷰 &amp; 주요 특이사항 메모 (표지 '종합의견' 자동 구성용)</div>
-        <textarea id="onsite_interview_memo" class="form-textarea" style="min-height:110px;"
-          placeholder="예: 1. 원지 제조사 변경 테스트 완료하여 7월 본품 적용\n2. CCP-1B 살균 85℃ 10분, 금속검출기 Fe 1.5mm 정상 작동 확인\n3. 전반적인 전산 ERP 수불관리 우수">${esc(s.종합의견 || '')}</textarea>
+        <div style="font-weight:800; color:var(--navy); margin-bottom:10px;">💬 현장 인터뷰 &amp; 표지 '종합의견' 구성 메모 (선택 입력 — 비워두어도 지적사항 기반으로 자동 완성됩니다)</div>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div class="form-group">
+            <label class="form-lbl">🌟 우수사례 / 신규 설비투자 · 전산 강점 (표지 및 종합의견 앞 번호 반영)</label>
+            <input type="text" id="onsite_best_practices" class="form-input"
+              value="${esc(prof.best_practices || '')}"
+              placeholder="예: MES 바코드 정량배합 운영, 포장기 소비기한 비전검사기 신규 도입" />
+          </div>
+          <div class="form-group">
+            <label class="form-lbl">⚙️ 주요 공정 설비 Capa &amp; CCP 한계기준 (표지 및 종합의견 중간 번호 반영)</label>
+            <input type="text" id="onsite_process_ccp" class="form-input"
+              value="${esc(prof.process_ccp_memo || '')}"
+              placeholder="예: CCP-1B 살균 85℃ 10분, CCP-2P 금속검출 Fe 1.5mm / 여과망 40mesh" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-lbl">📝 기타 인터뷰 특이사항 또는 종합의견 직접 메모 (원료사 변경 일정 등)</label>
+          <textarea id="onsite_interview_memo" class="form-textarea" style="min-height:96px;"
+            placeholder="추가로 종합의견에 포함할 인터뷰 내용이 있을 때만 키워드로 적어주세요. 마감 후에는 생성된 종합의견 전문이 이곳에 표시됩니다.">${esc(s.종합의견 || '')}</textarea>
+        </div>
 
         <label class="switch-row" style="margin-top:12px; background:#FEF2F2; border-color:#FCA5A5; cursor:pointer;">
           <span style="color:#991B1B; font-weight:800;">🚨 중대 법적 위반(식중독균 검출 · 무허가 · 중대 행정처분)으로 인한 [자동부적합] 판정 적용</span>
@@ -1491,7 +1635,7 @@ function renderAdminOnSiteTab(sel) {
         </label>
 
         <div style="margin-top:16px; display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
-          <button type="button" class="btn" onclick="submitOnsiteInspection('${esc(s.방문ID)}', false)">💾 문구 유지 그대로 저장</button>
+          <button type="button" class="btn" onclick="submitOnsiteInspection('${esc(s.방문ID)}', false)">💾 AI 다듬기 없이 그대로 저장</button>
           <button type="button" class="btn btn-ok btn-lg" onclick="submitOnsiteInspection('${esc(s.방문ID)}', true)">
             ✨ AI 보고서 문장 다듬기 &amp; 현장점검 최종 마감
           </button>
@@ -1501,7 +1645,7 @@ function renderAdminOnSiteTab(sel) {
   `;
 }
 
-async function handleOnsitePhotoCapture(itemId, fileInput) {
+async function handleOnsitePhotoCapture(itemId, fileInput, isPreDoc = false) {
   const files = Array.from(fileInput.files || []);
   if (!files.length) return;
   if (!ONSITE_NEW_PHOTOS[itemId]) ONSITE_NEW_PHOTOS[itemId] = [];
@@ -1524,9 +1668,22 @@ async function handleOnsitePhotoCapture(itemId, fileInput) {
   document.querySelectorAll('.onsite-memo-inp').forEach(inp => { curMemos[inp.getAttribute('data-iid')] = inp.value; });
   const curScores = {};
   document.querySelectorAll('.onsite-score-sel').forEach(sel => { curScores[sel.getAttribute('data-iid')] = sel.value; });
+  const curPreSels = {};
+  document.querySelectorAll('.predoc-site-sel').forEach(sel => { curPreSels[sel.getAttribute('data-iid')] = sel.value; });
+  const curPreMemos = {};
+  document.querySelectorAll('.predoc-site-memo').forEach(inp => { curPreMemos[inp.getAttribute('data-iid')] = inp.value; });
+
+  if (isPreDoc && (!curPreSels[itemId] || curPreSels[itemId] === 'KEEP')) {
+    curPreSels[itemId] = 'PASS';
+  }
+
+  const curBest = (document.getElementById('onsite_best_practices') || {}).value || '';
+  const curCcp = (document.getElementById('onsite_process_ccp') || {}).value || '';
   const curInterview = (document.getElementById('onsite_interview_memo') || {}).value || '';
+  const curAutoFail = Boolean((document.getElementById('onsite_autofail_chk') || {}).checked);
 
   renderAdminMain();
+
   Object.entries(curMemos).forEach(([k, v]) => {
     const el = document.querySelector(`.onsite-memo-inp[data-iid="${k}"]`);
     if (el) el.value = v;
@@ -1535,27 +1692,73 @@ async function handleOnsitePhotoCapture(itemId, fileInput) {
     const el = document.querySelector(`.onsite-score-sel[data-iid="${k}"]`);
     if (el) el.value = v;
   });
+  Object.entries(curPreSels).forEach(([k, v]) => {
+    const el = document.querySelector(`.predoc-site-sel[data-iid="${k}"]`);
+    if (el) el.value = v;
+  });
+  Object.entries(curPreMemos).forEach(([k, v]) => {
+    const el = document.querySelector(`.predoc-site-memo[data-iid="${k}"]`);
+    if (el) el.value = v;
+  });
+
+  const bestEl = document.getElementById('onsite_best_practices');
+  if (bestEl) bestEl.value = curBest;
+  const ccpEl = document.getElementById('onsite_process_ccp');
+  if (ccpEl) ccpEl.value = curCcp;
   const intEl = document.getElementById('onsite_interview_memo');
   if (intEl) intEl.value = curInterview;
+  const afEl = document.getElementById('onsite_autofail_chk');
+  if (afEl) afEl.checked = curAutoFail;
+
   showToast(`사진 ${files.length}장이 첨부 대기열에 추가되었습니다.`);
 }
 
 async function submitOnsiteInspection(visitId, runAiPolish) {
+  const preDocPayload = [];
+  document.querySelectorAll('.predoc-site-sel').forEach(selEl => {
+    const iid = selEl.getAttribute('data-iid');
+    const memoEl = document.querySelector(`.predoc-site-memo[data-iid="${iid}"]`);
+    const rawMemo = memoEl ? memoEl.value.trim() : '';
+    const resMode = selEl.value;
+    const cleanMemo = resMode === 'RECOMMEND' ? rawMemo : rawMemo.replace(/^\[점수\s*미반영\]\s*/, '');
+    preDocPayload.push({
+      item_id: iid,
+      resolution: resMode,
+      memo: cleanMemo,
+      new_photos: ONSITE_NEW_PHOTOS[iid] || []
+    });
+  });
+
   const itemsPayload = [];
   document.querySelectorAll('.onsite-score-sel').forEach(selEl => {
     const iid = selEl.getAttribute('data-iid');
+    const maxW = Number(selEl.getAttribute('data-max') || 10);
+    const selMode = selEl.value;
     const memoEl = document.querySelector(`.onsite-memo-inp[data-iid="${iid}"]`);
-    const memoVal = memoEl ? memoEl.value.trim() : '';
+    const rawMemo = memoEl ? memoEl.value.trim() : '';
+
+    const isNa = selMode === 'NA';
+    const isRec = selMode === 'RECOMMEND';
+    let earnedVal = maxW;
+    if (selMode === 'HALF') earnedVal = Math.round(maxW * 0.5);
+    else if (selMode === 'ZERO' || selMode === 'NA') earnedVal = 0;
+
+    const cleanMemo = isRec ? rawMemo : rawMemo.replace(/^\[점수\s*미반영\]\s*/, '');
+
     itemsPayload.push({
       item_id: iid,
-      earned_score: Number(selEl.value),
-      memo: memoVal,
-      formal_note: memoVal,
+      earned_score: isNa ? 'NA' : earnedVal,
+      is_na: isNa,
+      is_recommend: isRec,
+      memo: cleanMemo,
+      formal_note: cleanMemo,
       new_photos: ONSITE_NEW_PHOTOS[iid] || []
     });
   });
 
   const autoFail = document.getElementById('onsite_autofail_chk').checked;
+  const bestPractices = (document.getElementById('onsite_best_practices') || {}).value || '';
+  const processCcpMemo = (document.getElementById('onsite_process_ccp') || {}).value || '';
   const interviewMemo = document.getElementById('onsite_interview_memo').value.trim();
 
   try {
@@ -1565,7 +1768,10 @@ async function submitOnsiteInspection(visitId, runAiPolish) {
       body: JSON.stringify({
         visit_id: visitId,
         items: itemsPayload,
+        pre_doc_items: preDocPayload,
         auto_fail: autoFail,
+        best_practices: bestPractices.trim(),
+        process_ccp_memo: processCcpMemo.trim(),
         interview_memo: interviewMemo,
         run_ai_polish: runAiPolish
       })
@@ -1591,6 +1797,12 @@ function buildApprovalTablePureHtml(sel) {
   const tdLbl = 'border:1px solid #334155; padding:8px 10px; background:#F1F5F9; font-weight:700; text-align:center; width:15%; font-size:13px; color:#0F172A;';
   const tdVal = 'border:1px solid #334155; padding:8px 10px; background:#FFFFFF; text-align:center; width:35%; font-size:13px; color:#0F172A;';
   const thSec = 'border:1px solid #334155; padding:8px 10px; background:#D9E1F2; font-weight:800; text-align:center; font-size:13.5px; color:#0F172A;';
+
+  const extraRowHtml = (p.best_practices || p.process_ccp_memo) ? `
+      <tr>
+        <td style="${tdLbl}">우수사례/특기</td><td style="${tdVal}">${esc(p.best_practices || '-')}</td>
+        <td style="${tdLbl}">주요 설비/CCP</td><td style="${tdVal}">${esc(p.process_ccp_memo || '-')}</td>
+      </tr>` : '';
 
   return `
 <div style="font-family:'Malgun Gothic',Pretendard,sans-serif; max-width:820px; color:#0F172A;">
@@ -1665,7 +1877,7 @@ function buildApprovalTablePureHtml(sel) {
       <tr>
         <td style="${tdLbl}">대외인증</td><td style="${tdVal}">${esc(p.certifications || '-')}</td>
         <td style="${tdLbl}">사용 용수</td><td style="${tdVal}">${esc(p.water_source || '-')}</td>
-      </tr>
+      </tr>${extraRowHtml}
 
       <tr><td colspan="4" style="${thSec}">종합의견</td></tr>
       <tr>
@@ -1683,15 +1895,26 @@ function renderAdminReportTab(sel) {
   const s = sel.schedule;
   const sc = sel.scorecard;
   const docTitle = `${s.업체명} 협력업체 방문점검 결과`;
-  const excelUrl = `/api/admin/report/excel?visit_id=${encodeURIComponent(s.방문ID)}&pw=${encodeURIComponent(ADMIN_PW)}`;
+  const excelAuditUrl = `/api/admin/report/excel?visit_id=${encodeURIComponent(s.방문ID)}&pw=${encodeURIComponent(ADMIN_PW)}&mode=audit`;
+  const excelCarUrl = `/api/admin/report/excel?visit_id=${encodeURIComponent(s.방문ID)}&pw=${encodeURIComponent(ADMIN_PW)}&mode=car`;
   const carUrl = `${window.location.origin}/?token=${encodeURIComponent(s.접속토큰)}&mode=car`;
+  const unsubCnt = Number(sc.unsubmitted_pre_cnt || 0);
 
   return `
+    ${unsubCnt > 0 ? `
+      <div class="card no-print" style="border:1.5px solid #F59E0B; background:#FFFBEB; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div style="font-size:13px; color:#78350F; font-weight:700;">
+          ⚠️ 아직 현장 확인이 끝나지 않은 사전 미제출 서류가 <b>${unsubCnt}건</b> 있습니다. 현장 점검 탭에서 <b>[해당없음(N/A)]</b> 또는 <b>[현장확인/부적합]</b>을 선택하면 정확한 점수·CAR 대상이 확정됩니다.
+        </div>
+        <button class="btn btn-sm btn-warn" onclick="switchAdminTab('onsite', '${esc(s.방문ID)}')">📸 현장 확인하러 가기 ›</button>
+      </div>
+    ` : ''}
+
     <div class="card no-print">
       <div class="card-hdr">
         <div>
-          <div class="card-title">📑 연세포털 전자결재 상신 &amp; 첨부용 보고서 출력</div>
-          <div style="font-size:12.5px; color:var(--muted);">1) [결재 본문 복사] 클릭 → 연세포털 전자결재 본문에 붙여넣기(Ctrl+V) &nbsp;|&nbsp; 2) [사진 삽입 엑셀 다운로드] 후 결재 첨부파일로 등록</div>
+          <div class="card-title">📑 연세포털 전자결재 상신 &amp; 보고서 2종(초기점검 / 개선대책) 출력</div>
+          <div style="font-size:12.5px; color:var(--muted);">1) [결재 본문 복사] → 연세포털 붙여넣기(Ctrl+V) &nbsp;|&nbsp; 2) 초기 상신용 [방문 점검 보고서] 및 사후 완료용 [개선대책보고서] 엑셀 구분 다운로드</div>
         </div>
         <select class="form-select" style="width:210px; font-weight:800;" onchange="switchAdminTab('report', this.value)">
           ${ADMIN_VISITS.map(v => `<option value="${esc(v.schedule.방문ID)}" ${v.schedule.방문ID === s.방문ID ? 'selected' : ''}>${esc(v.schedule.업체명)}</option>`).join('')}
@@ -1700,19 +1923,22 @@ function renderAdminReportTab(sel) {
 
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
         <button type="button" class="btn" onclick="navigator.clipboard.writeText('${esc(docTitle)}'); showToast('결재 제목이 복사되었습니다: ${esc(docTitle)}');">
-          📌 결재 제목 복사 (${esc(docTitle)})
+          📌 결재 제목 복사
         </button>
         <button type="button" class="btn btn-primary" onclick="copyApprovalRichHtml()">
-          📋 연세포털 결재 본문 복사 (표 서식 100% 유지)
+          📋 연세포털 결재 본문 복사 (표 서식 유지)
         </button>
-        <a href="${esc(excelUrl)}" class="btn btn-ok">
-          📊 사진 삽입 엑셀(.xlsx) 보고서 다운로드
+        <a href="${esc(excelAuditUrl)}" class="btn btn-ok">
+          📊 방문 점검 보고서(.xlsx)
+        </a>
+        <a href="${esc(excelCarUrl)}" class="btn" style="border-color:#047857; color:#047857;">
+          🛠️ 개선대책보고서(.xlsx · CAR완결본)
         </a>
         <button type="button" class="btn" onclick="window.print()">
-          🖨️ PDF 인쇄 / 저장
+          🖨️ PDF 인쇄
         </button>
         <button type="button" class="btn btn-warn" style="margin-left:auto;" onclick="triggerAdminMail('${esc(s.방문ID)}', 'CAR_REQ')">
-          📨 업체 개선대책(CAR) 회신요청 발송
+          📨 업체 개선대책(CAR) 회신요청 발송 (${sc.deductions.length}건)
         </button>
         <button type="button" class="btn btn-sm" onclick="navigator.clipboard.writeText('${esc(carUrl)}'); showToast('CAR 회신 링크가 복사되었습니다.');">
           🔗 CAR링크
@@ -1720,7 +1946,7 @@ function renderAdminReportTab(sel) {
       </div>
 
       <div class="form-group">
-        <label class="form-lbl">표지 '종합의견' 빠른 문구 수정 (수정 후 저장 시 아래 결재 표와 엑셀에 즉시 반영)</label>
+        <label class="form-lbl">표지 '종합의견' 빠른 문구 수정 (수정 후 저장 시 아래 결재 표와 엑셀 2종에 즉시 반영)</label>
         <div style="display:flex; gap:8px;">
           <textarea id="rep_opinion_edit" class="form-textarea" style="min-height:82px;">${esc(s.종합의견 || '')}</textarea>
           <button type="button" class="btn btn-primary" style="height:auto;" onclick="saveQuickOpinion('${esc(s.방문ID)}')">문구 저장</button>
@@ -1732,20 +1958,28 @@ function renderAdminReportTab(sel) {
       ${buildApprovalTablePureHtml(sel)}
     </div>
 
-    ${sc.deductions.length > 0 ? `
-      <div class="card" style="margin-top:16px;">
-        <div class="card-hdr">
-          <div class="card-title">세부 지적사항 및 개선대책(CAR) 회신 현황 (${sc.deductions.length}건)</div>
+    <div class="card" style="margin-top:16px;">
+      <div class="card-hdr">
+        <div class="card-title">
+          확정된 개선요청(CAR) 및 업체 회신 현황 — 총 ${sc.deductions.length}건 (회신 완료 ${sc.car_replied_cnt || 0}건)
         </div>
+        <span style="font-size:12px; color:var(--muted);">※ 해당없음(N/A), 현장확인 적합, 단순 미제출 대기 건은 제외되고 실제 보완이 필요한 항목만 집계됩니다.</span>
+      </div>
+      ${sc.deductions.length === 0 ? `
+        <div style="padding:18px; text-align:center; color:var(--muted); font-weight:700;">현재 확정된 감점 또는 점수 미반영 권고(CAR 대상) 항목이 없습니다.</div>
+      ` : `
         <div class="tbl-wrap">
           <table class="std-tbl">
             <thead>
-              <tr><th>구분</th><th>항목명</th><th>득점/배점</th><th>개선요청 (지적사항)</th><th>업체 개선조치 회신</th></tr>
+              <tr><th>구분</th><th>항목명</th><th>득점/배점</th><th>개선요청 (지적 / 권고사항)</th><th>업체 개선조치 회신</th></tr>
             </thead>
             <tbody>
               ${sc.deductions.map(d => `
                 <tr>
-                  <td><span class="badge ${d.stage === 'PRE_DOC' ? 'b-info' : 'b-warn'}">${d.stage === 'PRE_DOC' ? '사전서류' : '현장점검'}</span></td>
+                  <td>
+                    <span class="badge ${d.stage === 'PRE_DOC' ? 'b-info' : 'b-warn'}">${d.stage === 'PRE_DOC' ? '사전서류' : '현장점검'}</span>
+                    ${d.is_recommend ? '<div style="margin-top:3px;"><span class="badge b-gray">점수미반영</span></div>' : ''}
+                  </td>
                   <td style="text-align:left; font-weight:800;">${esc(d.title)}</td>
                   <td><b>${d.earned} / ${d.max}</b></td>
                   <td style="text-align:left; white-space:pre-line;">${esc(d.note)}</td>
@@ -1758,10 +1992,11 @@ function renderAdminReportTab(sel) {
             </tbody>
           </table>
         </div>
-      </div>
-    ` : ''}
+      `}
+    </div>
   `;
 }
+
 
 async function saveQuickOpinion(visitId) {
   const txt = document.getElementById('rep_opinion_edit').value.trim();
