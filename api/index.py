@@ -3188,7 +3188,7 @@ def api_admin_instant_delete_photo(body: AdminInstantPhotoDeletePayload, _adm: b
                 if (not target_fid or f.get("file_id") != target_fid)
                 and (not target_url or f.get("direct_url") != target_url)
             ]
-                        packed = pack_multi_files_to_doc_fields(rem)
+            packed = pack_multi_files_to_doc_fields(rem)
             d_exist.update(packed)
             save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
             onsite_rem = [f for f in rem if str(f.get("file_name", "")).startswith("현장촬영_")]
