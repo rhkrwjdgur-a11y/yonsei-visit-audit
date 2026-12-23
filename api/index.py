@@ -113,8 +113,8 @@ def now_kst() -> datetime:
     return datetime.now(KST_TZ).replace(tzinfo=None)
 
 
-GEMINI_MODEL_VISION = os.environ.get("GEMINI_MODEL_VISION", "gemini-2.5-flash")
-GEMINI_MODEL_TEXT = os.environ.get("GEMINI_MODEL_TEXT", "gemini-2.5-flash")
+GEMINI_MODEL_VISION = os.environ.get("GEMINI_MODEL_VISION", "gemini-3.8-flash").strip()
+GEMINI_MODEL_TEXT = os.environ.get("GEMINI_MODEL_TEXT", "gemini-3.8-flash").strip()
 DEFAULT_ADMIN_EMAIL = os.environ.get("ADMIN_NOTIFY_EMAIL", "rhkrwjdgur@yonseidairy.com")
 DRIVE_ROOT_FOLDER_NAME = "방문심사_사전서류_DB"
 
