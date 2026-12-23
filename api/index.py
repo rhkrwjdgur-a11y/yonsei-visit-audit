@@ -1865,7 +1865,7 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
         visit_date=target["방문예정일"],
         item_obj=item_obj,
     )
-        try:
+    try:
         ai_res = analyze_uploaded_files_with_gemini(prompt, [(raw_bytes, body.mime_type)])
     except Exception as ai_exc:
         ai_res = {
@@ -1877,7 +1877,6 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
             "summary_reason": f"드라이브 저장 완료 (자동 판독 일시 지연 — 담당자 육안 확인 예정: {str(ai_exc)[:260]})",
             "audit_deduction_note": "",
         }
-
 
     with _SHEET_WRITE_LOCK:
         raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
@@ -1934,6 +1933,7 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
         save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
 
     return {"ok": True, "doc_log": new_doc_row}
+
 
 
 @app.post("/api/partner/complete-preaudit")
