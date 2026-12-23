@@ -493,40 +493,423 @@ function esc(v) {
 }
 
 function showToast(msg, ms = 3200) {
+  const s = String(msg || '');
+  const batchMatch = s.match(/\((\d+\s*\/\s*\d+[^)]*)\)/);
+  if (batchMatch) {
+    TX_PROGRESS.hintBatch = batchMatch[1];
+  }
   const el = document.getElementById('toastBox');
   if (!el) return;
-  el.textContent = msg;
+  el.textContent = s;
   el.style.display = 'block';
   clearTimeout(el._tid);
   el._tid = setTimeout(() => { el.style.display = 'none'; }, ms);
 }
 
+// ==============================================================================
+// 실시간 전송·저장 진행 게이지(%) 오버레이 & 3MB 하이브리드 업로드 엔진
+// ==============================================================================
+const HYBRID_DIRECT_THRESHOLD_BYTES = 3.0 * 1024 * 1024; // 3.0MB 초과 PDF만 Google Drive 직전송 우회
+
+const TX_PROGRESS = {
+  lockCount: 0,
+  batchMode: false,
+  hintBatch: '',
+  simTimer: null,
+  curPct: 0
+};
+
+function ensureTxProgressDom() {
+  if (!document.getElementById('txProgressStyle')) {
+    const st = document.createElement('style');
+    st.id = 'txProgressStyle';
+    st.textContent = `
+      .tx-prog-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.48);
+        backdrop-filter: blur(2px);
+        z-index: 1200;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .tx-prog-card {
+        background: #FFFFFF;
+        border: 1.5px solid #003378;
+        border-radius: 14px;
+        width: 100%;
+        max-width: 430px;
+        padding: 20px 22px;
+        box-shadow: 0 20px 45px rgba(0, 0, 0, 0.28);
+      }
+      .tx-prog-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+      .tx-prog-title {
+        font-size: 14.5px;
+        font-weight: 900;
+        color: #002659;
+        word-break: keep-all;
+      }
+      .tx-prog-pct {
+        font-size: 18px;
+        font-weight: 900;
+        color: #0052B4;
+        font-variant-numeric: tabular-nums;
+      }
+      .tx-prog-track {
+        width: 100%;
+        height: 13px;
+        background: #E2E8F0;
+        border-radius: 99px;
+        overflow: hidden;
+      }
+      .tx-prog-fill {
+        height: 100%;
+        width: 0%;
+        background: linear-gradient(90deg, #003378 0%, #0284C7 60%, #10B981 100%);
+        border-radius: 99px;
+        transition: width 0.16s ease;
+      }
+      .tx-prog-sub {
+        margin-top: 8px;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #475569;
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  let wrap = document.getElementById('txProgressBackdrop');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'txProgressBackdrop';
+    wrap.className = 'tx-prog-backdrop no-print';
+    wrap.innerHTML = `
+      <div class="tx-prog-card">
+        <div class="tx-prog-top">
+          <div class="tx-prog-title" id="txProgTitle">데이터 저장 중...</div>
+          <div class="tx-prog-pct" id="txProgPct">0%</div>
+        </div>
+        <div class="tx-prog-track">
+          <div class="tx-prog-fill" id="txProgFill"></div>
+        </div>
+        <div class="tx-prog-sub">
+          <span id="txProgSubLeft">네트워크 전송 준비 중...</span>
+          <span id="txProgSubRight" style="color:#0052B4;">창을 닫지 마세요</span>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+  }
+  return wrap;
+}
+
+function openTxProgress(title, pct = 4, subLeft = '데이터 전송 중...', subRight = '') {
+  const wrap = ensureTxProgressDom();
+  clearInterval(TX_PROGRESS.simTimer);
+  TX_PROGRESS.curPct = Math.max(0, Math.min(100, Math.round(pct)));
+  wrap.style.display = 'flex';
+  updateTxProgress(title, TX_PROGRESS.curPct, subLeft, subRight);
+}
+
+function updateTxProgress(title, pct, subLeft, subRight) {
+  ensureTxProgressDom();
+  if (title) document.getElementById('txProgTitle').textContent = title;
+  if (pct !== null && pct !== undefined) {
+    TX_PROGRESS.curPct = Math.max(0, Math.min(100, Math.round(pct)));
+    document.getElementById('txProgPct').textContent = `${TX_PROGRESS.curPct}%`;
+    document.getElementById('txProgFill').style.width = `${TX_PROGRESS.curPct}%`;
+  }
+  if (subLeft !== null && subLeft !== undefined) {
+    document.getElementById('txProgSubLeft').textContent = subLeft;
+  }
+  if (subRight !== null && subRight !== undefined) {
+    document.getElementById('txProgSubRight').textContent = subRight || '창을 닫지 마세요';
+  }
+}
+
+function startTxServerWaitTicker(title, startPct = 76, maxPct = 95, waitMsg = '구글 드라이브 · 시트 반영 중...') {
+  clearInterval(TX_PROGRESS.simTimer);
+  let p = Math.max(TX_PROGRESS.curPct, startPct);
+  updateTxProgress(title, p, waitMsg);
+  TX_PROGRESS.simTimer = setInterval(() => {
+    if (p < maxPct) {
+      p += (p < 88 ? 2 : 1);
+      updateTxProgress(null, Math.min(maxPct, p), waitMsg);
+    }
+  }, 450);
+}
+
+function closeTxProgressImmediate() {
+  clearInterval(TX_PROGRESS.simTimer);
+  TX_PROGRESS.simTimer = null;
+  TX_PROGRESS.hintBatch = '';
+  const wrap = document.getElementById('txProgressBackdrop');
+  if (wrap) wrap.style.display = 'none';
+}
+
+function formatBytesMb(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function inferActionTitleByUrl(url, bodyStr) {
+  if (url.includes('/upload-doc')) return '📤 사전 확인 서류 업로드 및 저장 중';
+  if (url.includes('/delete-doc-file')) return '🗑️ 첨부파일 삭제 반영 중';
+  if (url.includes('/save-profile')) return '💾 기본 현황 및 설비 조건 저장 중';
+  if (url.includes('/complete-preaudit')) return '✅ 사전 서류 최종 등록 처리 중';
+  if (url.includes('/submit-car')) return '🛠️ 개선대책(CAR) 및 증빙사진 저장 중';
+  if (url.includes('/delete-car-photo')) return '🗑️ 개선 증빙사진 삭제 중';
+  if (url.includes('/complete-car')) return '📨 개선대책(CAR) 최종 회신 완료 전송 중';
+  if (url.includes('/onsite/upload-photo')) return '📷 현장 촬영 사진 드라이브 즉시 저장 중';
+  if (url.includes('/onsite/delete-photo')) return '🗑️ 현장 촬영 사진 삭제 중';
+  if (url.includes('/onsite/save')) {
+    return (bodyStr && bodyStr.includes('"is_draft":true'))
+      ? '💾 현장 점검 내용 중간 임시저장 중'
+      : '✨ AI 보고서 문장 다듬기 및 현장점검 마감 중';
+  }
+  if (url.includes('/doc/override')) return '📌 사전서류 판정 및 점수 확정 저장 중';
+  if (url.includes('/send-mail')) return '📧 안내 · 보완요청 이메일 발송 중';
+  if (url.includes('/schedule/create')) return '➕ 신규 방문점검 일정 생성 중';
+  if (url.includes('/schedule/update')) return '💾 방문점검 일정 · 종합의견 저장 중';
+  if (url.includes('/schedule/delete')) return '🗑️ 방문점검 일정 삭제 중';
+  if (url.includes('/checklist/sync')) return '🔄 구글 시트 점검 기준표 동기화 중';
+  if (url.includes('/partner/lookup')) return '🔍 방문점검 일정 확인 중';
+  if (url.includes('/admin/login')) return '🔒 관리자 인증 확인 중';
+  return '⏳ 서버 통신 및 데이터 저장 중';
+}
+
 async function apiFetch(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
   if (ADMIN_PW) {
     headers['X-Admin-Password'] = ADMIN_PW;
   }
-  const resp = await fetch(url, Object.assign({}, options, { headers }));
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || data.ok === false) {
-    throw new Error(data.detail || data.message || `요청 실패 (HTTP ${resp.status})`);
+
+  const showGauge = (method !== 'GET') && !options.silentProgress;
+  const bodyStr = typeof options.body === 'string' ? options.body : '';
+  const batchPrefix = options.batchLabel
+    ? `[${options.batchLabel}] `
+    : (TX_PROGRESS.hintBatch ? `[${TX_PROGRESS.hintBatch}] ` : '');
+  const progTitle = batchPrefix + (options.progressTitle || inferActionTitleByUrl(url, bodyStr));
+
+  if (!showGauge) {
+    const resp = await fetch(url, Object.assign({}, options, { headers }));
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.detail || data.message || `요청 실패 (HTTP ${resp.status})`);
+    }
+    return data;
   }
-  return data;
+
+  TX_PROGRESS.lockCount += 1;
+  openTxProgress(progTitle, 6, '서버로 데이터 전송 중...');
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    Object.entries(headers).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) xhr.setRequestHeader(k, v);
+    });
+
+    const payloadBytes = bodyStr ? new Blob([bodyStr]).size : 0;
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const ratio = ev.loaded / ev.total;
+        const pct = Math.min(75, Math.max(8, Math.round(ratio * 75)));
+        const sizeInfo = ev.total > 80 * 1024
+          ? `전송 ${formatBytesMb(ev.loaded)} / ${formatBytesMb(ev.total)}`
+          : '데이터 전송 중...';
+        updateTxProgress(progTitle, pct, sizeInfo);
+      }
+    };
+
+    xhr.upload.onload = () => {
+      const waitMsg = url.includes('/upload-doc')
+        ? '구글 드라이브 원본 보관 및 등록 처리 중...'
+        : (url.includes('/onsite/save') && !bodyStr.includes('"is_draft":true')
+            ? 'AI 종합의견 생성 및 시트 마감 반영 중...'
+            : '구글 시트 · 드라이브 저장 반영 중...');
+      startTxServerWaitTicker(progTitle, payloadBytes > 80 * 1024 ? 76 : 55, 95, waitMsg);
+    };
+
+    const finishUnlock = () => {
+      TX_PROGRESS.lockCount = Math.max(0, TX_PROGRESS.lockCount - 1);
+      if (TX_PROGRESS.lockCount === 0 && !TX_PROGRESS.batchMode) {
+        closeTxProgressImmediate();
+      } else {
+        clearInterval(TX_PROGRESS.simTimer);
+      }
+    };
+
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch (_e) {}
+      if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) {
+        clearInterval(TX_PROGRESS.simTimer);
+        updateTxProgress(progTitle, 100, '✓ 저장 완료!', '완료');
+        setTimeout(() => {
+          finishUnlock();
+          resolve(data);
+        }, 140);
+      } else {
+        finishUnlock();
+        reject(new Error(data.detail || data.message || `요청 실패 (HTTP ${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => {
+      finishUnlock();
+      reject(new Error('네트워크 연결이 불안정하여 전송에 실패했습니다. 인터넷 연결을 확인 후 다시 시도해 주세요.'));
+    };
+
+    xhr.send(options.body || null);
+  });
+}
+
+async function uploadLargePdfDirectToDrive({ token, itemId, file, appendMode, batchLabel }) {
+  const prefix = batchLabel ? `[${batchLabel}] ` : '';
+  const title = `${prefix}📤 대용량 문서 직전송 중 (${file.name})`;
+
+  openTxProgress(title, 5, '1/3단계: 대용량 전용 업로드 세션 준비 중...');
+  const initRes = await apiFetch('/api/partner/init-resumable-upload', {
+    method: 'POST',
+    silentProgress: true,
+    body: JSON.stringify({
+      token: token,
+      item_id: itemId,
+      file_name: file.name,
+      mime_type: file.type || 'application/pdf',
+      file_size: file.size
+    })
+  });
+
+  const uploadUrl = initRes.upload_url;
+  const driveFileId = await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/pdf');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = 10 + Math.round((ev.loaded / ev.total) * 72);
+        updateTxProgress(
+          title,
+          Math.min(82, pct),
+          `2/3단계: 원본 직접 전송 ${formatBytesMb(ev.loaded)} / ${formatBytesMb(ev.total)}`
+        );
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 200 || xhr.status === 201) {
+        let fid = '';
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          fid = parsed.id || '';
+        } catch (_e) {}
+        resolve(fid);
+      } else {
+        reject(new Error(`대용량 직접 업로드 실패 (HTTP ${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error(
+        `[${file.name}] 사내 보안망(방화벽)에서 대용량 외부 클라우드 직접 전송이 차단되었거나 연결이 끊어졌습니다. ` +
+        `이 파일만 3MB 이하로 분할하여 업로드하시거나 핵심 페이지를 이미지(JPG/PNG)로 첨부해 주세요.`
+      ));
+    };
+
+    xhr.send(file);
+  });
+
+  startTxServerWaitTicker(title, 84, 96, '3/3단계: 드라이브 등록 확인 및 시트 기록 중...');
+  const finRes = await apiFetch('/api/partner/finalize-resumable-upload', {
+    method: 'POST',
+    silentProgress: true,
+    body: JSON.stringify({
+      token: token,
+      item_id: itemId,
+      file_id: driveFileId,
+      file_name: file.name,
+      drive_file_name: initRes.drive_file_name || '',
+      append_mode: appendMode
+    })
+  });
+
+  updateTxProgress(title, 100, '✓ 대용량 문서 업로드 완료!', '완료');
+  await new Promise(r => setTimeout(r, 160));
+  return finRes;
 }
 
 async function fileToOptimizedBase64(file) {
   const isImage = file.type && file.type.startsWith('image/');
   if (!isImage) {
-    if (file.size > 4.2 * 1024 * 1024) {
-      throw new Error(`[${file.name}] PDF/문서 파일은 4MB 이하로 분할하거나 이미지(JPG/PNG)로 업로드해 주세요.`);
+    if (file.size > 45 * 1024 * 1024) {
+      throw new Error(`[${file.name}] 단일 파일 최대 허용 용량(45MB)을 초과했습니다. 핵심 페이지 위주로 발췌해 업로드해 주세요.`);
+    }
+    if (file.size > HYBRID_DIRECT_THRESHOLD_BYTES) {
+      return { isLargeDirect: true, file: file, mime: file.type || 'application/pdf', name: file.name };
     }
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve({ base64: reader.result, mime: file.type || 'application/pdf', name: file.name });
+      reader.onload = () => resolve({ isLargeDirect: false, base64: reader.result, mime: file.type || 'application/pdf', name: file.name });
       reader.onerror = () => reject(new Error('파일 읽기에 실패했습니다.'));
       reader.readAsDataURL(file);
     });
   }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 1750;
+        let w = img.width;
+        let h = img.height;
+        if (w > MAX_DIM || h > MAX_DIM) {
+          if (w >= h) {
+            h = Math.round((h * MAX_DIM) / w);
+            w = MAX_DIM;
+          } else {
+            w = Math.round((w * MAX_DIM) / h);
+            h = MAX_DIM;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+        resolve({ isLargeDirect: false, base64: compressedDataUrl, mime: 'image/jpeg', name: cleanName });
+      };
+      img.onerror = () => reject(new Error('이미지 디코딩에 실패했습니다.'));
+      img.src = ev.target.result;
+    };
+    reader.onerror = () => reject(new Error('이미지 파일 읽기 실패'));
+    reader.readAsDataURL(file);
+  });
+}
+
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -911,40 +1294,67 @@ async function handlePartnerFileSelect(itemId, fileInput, appendMode = true) {
   if (!selectedFiles.length) return;
   const stBox = document.getElementById(`pdoc_status_${itemId}`);
 
+  TX_PROGRESS.batchMode = true;
   try {
     let isFirstInReplace = !appendMode;
     for (let i = 0; i < selectedFiles.length; i++) {
       const f = selectedFiles[i];
-      if (stBox) {
-        stBox.innerHTML = `<div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:#EFF6FF; color:#1D4ED8; font-weight:800;">⏳ 파일 업로드 및 안전하게 저장 중입니다... (${i + 1} / ${selectedFiles.length} : ${esc(f.name)})</div>`;
-      }
-      const opt = await fileToOptimizedBase64(f);
+      const batchLbl = `${i + 1} / ${selectedFiles.length}개`;
       const useAppend = isFirstInReplace ? false : true;
       isFirstInReplace = false;
 
-      const res = await apiFetch('/api/partner/upload-doc', {
-        method: 'POST',
-        body: JSON.stringify({
+      if (stBox) {
+        stBox.innerHTML = `<div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:#EFF6FF; color:#1D4ED8; font-weight:800;">⏳ [${batchLbl}] ${esc(f.name)} (${formatBytesMb(f.size)}) 업로드 중...</div>`;
+      }
+
+      openTxProgress(`[${batchLbl}] 파일 준비 및 최적화 중...`, 4, `${f.name} (${formatBytesMb(f.size)})`);
+      const opt = await fileToOptimizedBase64(f);
+
+      let res;
+      if (opt.isLargeDirect) {
+        res = await uploadLargePdfDirectToDrive({
           token: PARTNER_TOKEN,
-          item_id: itemId,
-          files: [{ file_name: opt.name, mime_type: opt.mime, base64_data: opt.base64 }],
-          append_mode: useAppend
-        })
-      });
-      if (res.doc_log) {
+          itemId: itemId,
+          file: opt.file,
+          appendMode: useAppend,
+          batchLabel: batchLbl
+        });
+      } else {
+        res = await apiFetch('/api/partner/upload-doc', {
+          method: 'POST',
+          batchLabel: batchLbl,
+          progressTitle: `📤 서류 업로드 중 (${opt.name})`,
+          body: JSON.stringify({
+            token: PARTNER_TOKEN,
+            item_id: itemId,
+            files: [{ file_name: opt.name, mime_type: opt.mime, base64_data: opt.base64 }],
+            append_mode: useAppend
+          })
+        });
+      }
+
+      if (res && res.doc_log) {
         PARTNER_SESSION.uploaded_docs[itemId] = res.doc_log;
       }
     }
+    TX_PROGRESS.batchMode = false;
+    closeTxProgressImmediate();
     renderPartnerPreAuditPortal();
     showToast(`✓ 파일 업로드가 완료되었습니다 (${selectedFiles.length}개).`);
   } catch (e) {
+    TX_PROGRESS.batchMode = false;
+    closeTxProgressImmediate();
     if (stBox) {
-      stBox.innerHTML = `<div style="margin-top:10px; padding:10px; border-radius:8px; background:#FEF2F2; color:#B91C1C; font-weight:800;">⚠️ 업로드 실패: ${esc(e.message)}</div>`;
+      stBox.innerHTML = `<div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:#FEF2F2; color:#B91C1C; font-weight:800;">⚠️ 업로드 실패: ${esc(e.message)}</div>`;
     }
+    alert('파일 업로드 오류:\n' + e.message);
   } finally {
+    TX_PROGRESS.batchMode = false;
+    if (TX_PROGRESS.lockCount === 0) closeTxProgressImmediate();
     fileInput.value = '';
   }
 }
+
 
 async function handlePartnerDeleteFile(itemId, fileId) {
   if (!confirm('선택한 첨부파일을 삭제하시겠습니까?')) return;
