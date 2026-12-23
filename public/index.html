@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>연세유업 협력업체 방문점검 AX 시스템</title>
+  <title>연세유업 협력업체 방문점검 사전서류 포털</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
   <style>
     :root {
@@ -49,7 +49,7 @@
       z-index: 50;
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
     }
-    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; }
+    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; cursor: pointer; }
     .brand-sub { font-size: 11.5px; color: #BFDBFE; margin-top: 1px; }
 
     .container {
@@ -145,6 +145,14 @@
     .btn-ok:hover { background: #065F46; }
     .btn-warn { background: #D97706; color: #FFFFFF; border-color: #D97706; }
     .btn-err { background: var(--err-fg); color: #FFFFFF; border-color: var(--err-fg); }
+    .btn-ghost-light {
+      background: rgba(255,255,255,0.12);
+      color: #E2E8F0;
+      border: 1px solid rgba(255,255,255,0.25);
+      font-size: 12px;
+      padding: 5px 11px;
+    }
+    .btn-ghost-light:hover { background: rgba(255,255,255,0.22); color: #FFFFFF; }
     .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
     .btn-lg { padding: 12px 20px; font-size: 15px; border-radius: 10px; }
 
@@ -275,7 +283,6 @@
       max-width: 90vw;
     }
 
-    /* 연세포털 전자결재 기안문 미리보기 & 인쇄 전용 스타일 */
     .approval-preview-wrap {
       background: #FFFFFF;
       padding: 20px;
@@ -295,15 +302,15 @@
 </head>
 <body>
   <header class="topbar no-print">
-    <div>
-      <div class="brand-title" id="hdrTitle">연세유업 협력업체 방문점검 AX 포털</div>
-      <div class="brand-sub" id="hdrSub">아산공장 품질안전부문 식품안전팀 · Pre-Audit &amp; On-Site 통합 시스템</div>
+    <div onclick="goPartnerHome()">
+      <div class="brand-title" id="hdrTitle">연세유업 협력업체 방문점검 사전서류 포털</div>
+      <div class="brand-sub" id="hdrSub">아산공장 품질안전부문 식품안전팀</div>
     </div>
     <div id="hdrRightBox" style="display:flex; gap:8px; align-items:center;"></div>
   </header>
 
   <main class="container" id="appRoot">
-    <div class="card" style="text-align:center; padding:40px;">시스템 데이터를 불러오는 중입니다...</div>
+    <div class="card" style="text-align:center; padding:40px;">화면을 준비하고 있습니다...</div>
   </main>
 
   <div class="toast" id="toastBox"></div>
@@ -313,23 +320,23 @@
 // 전역 상태 및 공통 유틸리티
 // ==============================================================================
 const URL_PARAMS = new URLSearchParams(window.location.search);
-const PARTNER_TOKEN = (URL_PARAMS.get('token') || '').trim();
-const PARTNER_MODE = (URL_PARAMS.get('mode') || '').trim().toLowerCase(); // '' | 'car'
+let PARTNER_TOKEN = (URL_PARAMS.get('token') || '').trim();
+const PARTNER_MODE = (URL_PARAMS.get('mode') || '').trim().toLowerCase();
+const IS_ADMIN_PATH = window.location.pathname.toLowerCase().startsWith('/admin');
 
-let META_CONFIG = null;
+let META_CONFIG = { sections: [], partner_types: {}, switches: {}, cover_fields: [], master_checklist: [], env_status: {} };
 let ADMIN_PW = sessionStorage.getItem('yonsei_visit_admin_pw') || '';
+let ADMIN_DB_STATE = { db_ready: true, db_error: '', env_status: {} };
 let ADMIN_VISITS = [];
 let SELECTED_VISIT_ID = '';
-let ADMIN_ACTIVE_TAB = 'list'; // list | create | predoc | onsite | report
+let ADMIN_ACTIVE_TAB = 'list';
 
-// 신규 일정 생성용 임시 상태
 let CREATE_FORM_STATE = {
   partner_type: 'TYPE_A',
   switches: {},
   excluded_ids: new Set()
 };
 
-// 현장점검 임시 사진 버퍼: { item_id: [{file_name, mime_type, base64_data}] }
 let ONSITE_NEW_PHOTOS = {};
 let PARTNER_SESSION = null;
 
@@ -365,7 +372,6 @@ async function apiFetch(url, options = {}) {
   return data;
 }
 
-// Vercel 4.5MB 한도 우회를 위한 고해상도 문서/사진 자동 리사이징 압축기
 async function fileToOptimizedBase64(file) {
   const isImage = file.type && file.type.startsWith('image/');
   if (!isImage) {
@@ -433,15 +439,19 @@ function aiAlertBadgeHtml(code, badgeTxt) {
   return `<span class="badge b-gray">${esc(lbl)}</span>`;
 }
 
+function goPartnerHome() {
+  if (!PARTNER_TOKEN) {
+    renderPartnerWelcomeLanding();
+  }
+}
+
 // ==============================================================================
-// 초기 부팅 라우터
+// 초기 부팅 라우터: 기본 주소(/)는 무조건 협력업체 안내·입장 화면!
 // ==============================================================================
 window.addEventListener('DOMContentLoaded', async () => {
   try {
     META_CONFIG = await apiFetch('/api/meta/config');
-  } catch (e) {
-    META_CONFIG = { sections: [], partner_types: {}, switches: {}, cover_fields: [], master_checklist: [] };
-  }
+  } catch (_e) {}
 
   if (PARTNER_TOKEN) {
     if (PARTNER_MODE === 'car') {
@@ -449,10 +459,108 @@ window.addEventListener('DOMContentLoaded', async () => {
     } else {
       await initPartnerPreAuditPortal();
     }
+  } else if (IS_ADMIN_PATH || ADMIN_PW) {
+    openAdminSection();
   } else {
-    initAdminApp();
+    renderPartnerWelcomeLanding();
   }
 });
+
+// ==============================================================================
+// [VIEW 0] 기본 첫 화면(/) — 협력업체 친화적 사전점검 안내 및 입장 포털
+// ==============================================================================
+function renderPartnerWelcomeLanding() {
+  document.getElementById('hdrTitle').textContent = '연세유업 협력업체 방문점검 사전서류 포털';
+  document.getElementById('hdrRightBox').innerHTML = `
+    <button type="button" class="btn btn-ghost-light" onclick="openAdminSection()">🔒 식품안전팀 관리자</button>
+  `;
+
+  document.getElementById('appRoot').innerHTML = `
+    <div class="card" style="background:linear-gradient(135deg,#002352 0%,#004196 100%); color:#FFFFFF; border:none; padding:28px 26px;">
+      <div style="font-size:12.5px; color:#93C5FD; font-weight:800; margin-bottom:6px;">YONSEI DAIRY · FOOD SAFETY TEAM</div>
+      <h1 style="font-size:24px; font-weight:900; letter-spacing:-0.4px;">연세유업 협력업체 방문점검 사전 서류 등록 시스템</h1>
+      <p style="font-size:14px; color:#E0F2FE; margin-top:8px; max-width:780px; line-height:1.6;">
+        현장 방문점검 당일 서류 확인 시간을 최소화하고 핵심 공정 확인·인터뷰만으로 신속히 마무리하기 위해,
+        방문 전 필수 확인 서류를 온라인으로 사전 접수받고 있습니다.
+      </p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🏢 협력업체 사전서류 제출 입장</div>
+          <span class="badge b-info">비밀번호 불필요</span>
+        </div>
+        <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+          이메일로 받으신 <b>전용 링크</b>를 클릭하시면 자동 입장되며, 직접 접속하신 경우 아래 <b>업체명 + 안내받으신 이메일</b>(또는 접속코드)을 입력해 입장해 주십시오.
+        </p>
+
+        <form onsubmit="event.preventDefault(); submitPartnerLookup('comp');">
+          <div class="form-group" style="margin-bottom:10px;">
+            <label class="form-lbl">협력업체명</label>
+            <input type="text" id="lk_company" class="form-input" placeholder="예: 삼륭물산 / 아그라나프루트코리아" />
+          </div>
+          <div class="form-group" style="margin-bottom:14px;">
+            <label class="form-lbl">안내 메일을 수신한 담당자 이메일</label>
+            <input type="email" id="lk_email" class="form-input" placeholder="예: manager@company.co.kr" />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%; padding:11px;">사전점검 서류 등록 화면 입장하기 ›</button>
+        </form>
+
+        <div style="margin-top:16px; padding-top:14px; border-top:1px dashed var(--border);">
+          <form onsubmit="event.preventDefault(); submitPartnerLookup('code');" style="display:flex; gap:8px;">
+            <input type="text" id="lk_code" class="form-input" placeholder="또는 안내 메일의 접속코드 입력" />
+            <button type="submit" class="btn">코드로 입장</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card" style="background:#F8FAFC;">
+        <div class="card-hdr">
+          <div class="card-title">💡 방문점검 사전 AX 진행 절차 안내</div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px; font-size:13.5px;">
+          <div style="padding:11px 13px; background:#FFFFFF; border-radius:9px; border:1px solid var(--border-soft);">
+            <strong style="color:var(--navy);">STEP 1. 업체 기본 현황 및 설비 해당 여부 체크</strong>
+            <div style="color:var(--muted); font-size:12.5px; margin-top:2px;">귀사의 업종·보유 설비에 해당하지 않는 불필요 항목(예: 상온 공장의 냉장온도 일지 등)은 스위치 해제 시 자동으로 제외됩니다.</div>
+          </div>
+          <div style="padding:11px 13px; background:#FFFFFF; border-radius:9px; border:1px solid var(--border-soft);">
+            <strong style="color:var(--navy);">STEP 2. 증빙 서류 업로드 &amp; 실시간 적합성 안내</strong>
+            <div style="color:var(--muted); font-size:12.5px; margin-top:2px;">파일을 올리는 즉시 자동 저장되며, AI가 유효기간 만료나 타 서류 오첨부 여부를 바로 알려드려 제출 전 자가 보완이 가능합니다.</div>
+          </div>
+          <div style="padding:11px 13px; background:#FFFFFF; border-radius:9px; border:1px solid var(--border-soft);">
+            <strong style="color:var(--navy);">STEP 3. 간소화된 현장 방문 &amp; 인터뷰 마무리</strong>
+            <div style="color:var(--muted); font-size:12.5px; margin-top:2px;">사전 서류 검증이 완료되면 방문 당일에는 서류철 열람 없이 현장 라인 확인 및 담당자 인터뷰만으로 신속히 종료됩니다.</div>
+          </div>
+          <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">
+            • 문의처: 연세유업 아산공장 식품안전팀 (<code>rhkrwjdgur@yonseidairy.com</code>)
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function submitPartnerLookup(mode) {
+  const payload = mode === 'code'
+    ? { access_code: document.getElementById('lk_code').value.trim() }
+    : {
+        company_name: document.getElementById('lk_company').value.trim(),
+        manager_email: document.getElementById('lk_email').value.trim()
+      };
+  try {
+    showToast('방문점검 일정을 확인하고 있습니다...');
+    const res = await apiFetch('/api/partner/lookup', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    PARTNER_TOKEN = res.token;
+    window.history.replaceState({}, '', `/?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    await initPartnerPreAuditPortal();
+  } catch (e) {
+    alert(e.message);
+  }
+}
 
 // ==============================================================================
 // [VIEW A] 협력업체 사전서류 제출 포털 (/?token=...)
@@ -462,9 +570,14 @@ async function initPartnerPreAuditPortal() {
   const root = document.getElementById('appRoot');
   try {
     PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    PARTNER_TOKEN = PARTNER_SESSION.token || PARTNER_TOKEN;
     renderPartnerPreAuditPortal();
   } catch (e) {
-    root.innerHTML = `<div class="card" style="border-color:#FCA5A5; background:#FEF2F2; color:#991B1C; font-weight:800; padding:28px; text-align:center;">⚠️ ${esc(e.message)}</div>`;
+    root.innerHTML = `
+      <div class="card" style="border-color:#FCA5A5; background:#FEF2F2; color:#991B1C; font-weight:800; padding:28px; text-align:center;">
+        ⚠️ ${esc(e.message)}
+        <div style="margin-top:14px;"><button class="btn" onclick="PARTNER_TOKEN=''; window.history.replaceState({},'','/'); renderPartnerWelcomeLanding();">메인 화면으로 돌아가기</button></div>
+      </div>`;
   }
 }
 
@@ -699,6 +812,7 @@ async function initPartnerCarPortal() {
   const root = document.getElementById('appRoot');
   try {
     PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    PARTNER_TOKEN = PARTNER_SESSION.token || PARTNER_TOKEN;
     renderPartnerCarPortal();
   } catch (e) {
     root.innerHTML = `<div class="card" style="color:#B91C1C; font-weight:800; padding:28px; text-align:center;">⚠️ ${esc(e.message)}</div>`;
@@ -723,9 +837,7 @@ function renderPartnerCarPortal() {
             <div class="card-title">${idx + 1}. ${esc(d.title)} <span class="badge b-warn">${d.stage === 'PRE_DOC' ? '사전서류' : '현장점검'}</span></div>
             ${d.car_action ? '<span class="badge b-ok">✓ 회신 저장됨</span>' : '<span class="badge b-err">회신 대기</span>'}
           </div>
-          <div style="background:#FEF2F2; border-left:4px solid #DC2626; padding:10px 12px; border-radius:6px; margin-bottom:12px; font-weight:700; color:#7F1D1D; white-space:pre-line;">
-            [연세유업 개선 요청사항]\n${esc(d.note)}
-          </div>
+          <div style="background:#FEF2F2; border-left:4px solid #DC2626; padding:10px 12px; border-radius:6px; margin-bottom:12px; font-weight:700; color:#7F1D1D; white-space:pre-line;">[연세유업 개선 요청사항]\n${esc(d.note)}</div>
           <div class="grid-2">
             <div class="form-group">
               <label class="form-lbl">개선 조치 내용 *</label>
@@ -790,9 +902,9 @@ async function submitSingleCarItem(itemId, stage) {
 }
 
 // ==============================================================================
-// [VIEW C] 식품안전팀 관리자 통합 관제 · 현장 모바일 점검 · 연세포털 결재 복사 (/)
+// [VIEW C] 식품안전팀 관리자 통합 관제 (/admin 또는 우측 상단 버튼 클릭 시)
 // ==============================================================================
-function initAdminApp() {
+function openAdminSection() {
   if (!ADMIN_PW) {
     renderAdminLoginGate();
   } else {
@@ -801,17 +913,23 @@ function initAdminApp() {
 }
 
 function renderAdminLoginGate() {
-  document.getElementById('hdrRightBox').innerHTML = '';
+  document.getElementById('hdrTitle').textContent = '연세유업 방문점검 AX 관리자 관제';
+  document.getElementById('hdrRightBox').innerHTML = `
+    <button type="button" class="btn btn-ghost-light" onclick="renderPartnerWelcomeLanding()">← 협력업체 포털 메인으로</button>
+  `;
   document.getElementById('appRoot').innerHTML = `
-    <div class="card" style="max-width:440px; margin:48px auto; padding:28px;">
+    <div class="card" style="max-width:440px; margin:44px auto; padding:28px;">
       <h2 style="font-size:19px; font-weight:900; color:var(--navy); margin-bottom:6px;">🔒 식품안전팀 관리자 접속</h2>
-      <p style="font-size:13px; color:var(--muted); margin-bottom:16px;">사전서류 AI 관제, 현장 사진 점검 및 연세포털 결재 기안문 생성 시스템입니다.</p>
+      <p style="font-size:13px; color:var(--muted); margin-bottom:16px;">사전서류 AI 관제, 현장 사진 점검 및 연세포털 결재 기안문 생성 화면입니다.</p>
       <form onsubmit="event.preventDefault(); doAdminLogin();">
         <div class="form-group" style="margin-bottom:14px;">
           <label class="form-lbl">관리자 비밀번호</label>
-          <input type="password" id="inpAdminPw" class="form-input" placeholder="비밀번호 입력" autofocus />
+          <input type="password" id="inpAdminPw" class="form-input" placeholder="비밀번호 입력 (기본: 2082)" autofocus />
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%; padding:11px;">접속하기</button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn" style="flex:1;" onclick="renderPartnerWelcomeLanding()">취소</button>
+          <button type="submit" class="btn btn-primary" style="flex:2; padding:11px;">관리자 접속하기</button>
+        </div>
       </form>
     </div>
   `;
@@ -820,26 +938,37 @@ function renderAdminLoginGate() {
 async function doAdminLogin() {
   const pw = document.getElementById('inpAdminPw').value.trim();
   if (!pw) return;
-  ADMIN_PW = pw;
   try {
-    await loadAdminDashboard();
+    await apiFetch('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ password: pw })
+    });
+    ADMIN_PW = pw;
     sessionStorage.setItem('yonsei_visit_admin_pw', pw);
+    await loadAdminDashboard();
   } catch (e) {
     ADMIN_PW = '';
     sessionStorage.removeItem('yonsei_visit_admin_pw');
-    alert('비밀번호가 일치하지 않거나 서버 연결에 실패했습니다: ' + e.message);
+    alert(e.message);
   }
 }
 
 async function loadAdminDashboard() {
+  document.getElementById('hdrTitle').textContent = '연세유업 방문점검 AX 관리자 관제';
   const data = await apiFetch('/api/admin/dashboard');
+  ADMIN_DB_STATE = {
+    db_ready: Boolean(data.db_ready),
+    db_error: data.db_error || '',
+    env_status: data.env_status || {}
+  };
   ADMIN_VISITS = data.visits || [];
   if (!SELECTED_VISIT_ID && ADMIN_VISITS.length > 0) {
     SELECTED_VISIT_ID = ADMIN_VISITS[0].schedule.방문ID;
   }
   document.getElementById('hdrRightBox').innerHTML = `
+    <button class="btn btn-ghost-light" onclick="renderPartnerWelcomeLanding()">업체 메인화면 보기</button>
     <button class="btn btn-sm" onclick="loadAdminDashboard()">🔄 새로고침</button>
-    <button class="btn btn-sm" onclick="sessionStorage.removeItem('yonsei_visit_admin_pw'); ADMIN_PW=''; renderAdminLoginGate();">로그아웃</button>
+    <button class="btn btn-sm" onclick="sessionStorage.removeItem('yonsei_visit_admin_pw'); ADMIN_PW=''; renderPartnerWelcomeLanding();">로그아웃</button>
   `;
   renderAdminMain();
 }
@@ -853,6 +982,27 @@ function switchAdminTab(tabKey, visitId = '') {
   ADMIN_ACTIVE_TAB = tabKey;
   ONSITE_NEW_PHOTOS = {};
   renderAdminMain();
+}
+
+function renderEnvDiagnosticBanner() {
+  if (ADMIN_DB_STATE.db_ready) return '';
+  const es = ADMIN_DB_STATE.env_status || {};
+  const pill = (ok, name) => `<span class="badge ${ok ? 'b-ok' : 'b-err'}">${ok ? '✓ 연결됨' : '✗ 미설정'} : ${esc(name)}</span>`;
+  return `
+    <div class="card no-print" style="border:1.5px solid #F59E0B; background:#FFFBEB;">
+      <div style="font-weight:900; color:#92400E; margin-bottom:6px;">⚙️ Vercel 환경변수 연결 안내 (로그인 정상 완료)</div>
+      <div style="font-size:13px; color:#78350F; margin-bottom:10px;">${esc(ADMIN_DB_STATE.db_error)}</div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        ${pill(es.GOOGLE_CREDENTIALS_JSON, 'GOOGLE_CREDENTIALS_JSON (구글 인증 JSON)')}
+        ${pill(es.VISIT_AUDIT_SHEET_ID, 'VISIT_AUDIT_SHEET_ID (구글 시트 ID)')}
+        ${pill(es.GEMINI_API_KEY, 'GEMINI_API_KEY (AI 서류판독)')}
+        ${pill(es.MAIL_SENDER, 'SMTP_EMAIL & SMTP_PASSWORD (메일발송)')}
+      </div>
+      <div style="font-size:12px; color:#92400E; margin-top:8px;">
+        ※ Vercel 프로젝트 <b>Settings → Environment Variables</b>에 값을 입력한 뒤 <b>Redeploy</b> 하시면 구글 시트 4개 탭이 자동 생성되며 즉시 실사용 가능합니다. (현재 상태에서도 우측 [➕ 신규 일정 · 맞춤항목 세팅] 탭에서 업체 유형별 점검 항목 구성을 미리 테스트해 보실 수 있습니다.)
+      </div>
+    </div>
+  `;
 }
 
 function renderAdminMain() {
@@ -873,6 +1023,8 @@ function renderAdminMain() {
   else if (ADMIN_ACTIVE_TAB === 'report') tabBodyHtml = renderAdminReportTab(sel);
 
   root.innerHTML = `
+    ${renderEnvDiagnosticBanner()}
+
     <div class="grid-4 no-print" style="margin-bottom:14px;">
       <div class="stat-box"><div class="stat-lbl">전체 등록 방문점검</div><div class="stat-val">${ADMIN_VISITS.length}개사</div></div>
       <div class="stat-box"><div class="stat-lbl">초기안내 발송대기 (수동개시 전)</div><div class="stat-val" style="color:#475569;">${waitInviteCnt}개사</div></div>
@@ -890,16 +1042,17 @@ function renderAdminMain() {
 
     ${tabBodyHtml}
   `;
+
+  if (ADMIN_ACTIVE_TAB === 'create') {
+    refreshCreateChecklistPreview();
+  }
 }
 
-// ------------------------------------------------------------------------------
-// [관리자 탭 1] 전체 방문점검 목록
-// ------------------------------------------------------------------------------
 function renderAdminListTab() {
   if (ADMIN_VISITS.length === 0) {
     return `<div class="card" style="text-align:center; padding:36px;">
-      <p style="font-weight:800; margin-bottom:12px;">아직 등록된 방문점검 일정이 없습니다.</p>
-      <button class="btn btn-primary" onclick="resetCreateFormState(); switchAdminTab('create')">+ 첫 방문점검 일정 등록하기</button>
+      <p style="font-weight:800; margin-bottom:12px;">현재 등록된 방문점검 일정이 없습니다.</p>
+      <button class="btn btn-primary" onclick="resetCreateFormState(); switchAdminTab('create')">+ 신규 일정 · 맞춤항목 세팅 화면 보기</button>
     </div>`;
   }
 
@@ -958,9 +1111,6 @@ function renderAdminListTab() {
   `;
 }
 
-// ------------------------------------------------------------------------------
-// [관리자 탭 2] 신규 일정 생성 & 적용 점검항목 사전 커스텀 (발송 전 확인)
-// ------------------------------------------------------------------------------
 function resetCreateFormState() {
   const defType = 'TYPE_A';
   const swObj = {};
@@ -1108,16 +1258,11 @@ function refreshCreateChecklistPreview() {
   `;
 }
 
-// 탭 전환 직후 미리보기 마운트 보정
-const _origRenderAdminMain = renderAdminMain;
-renderAdminMain = function() {
-  _origRenderAdminMain();
-  if (ADMIN_ACTIVE_TAB === 'create') {
-    refreshCreateChecklistPreview();
-  }
-};
-
 async function submitCreateSchedule() {
+  if (!ADMIN_DB_STATE.db_ready) {
+    alert('먼저 Vercel 환경변수(GOOGLE_CREDENTIALS_JSON, VISIT_AUDIT_SHEET_ID)를 등록하고 Redeploy 해주세요.');
+    return;
+  }
   const comp = document.getElementById('cr_comp').value.trim();
   const email = document.getElementById('cr_email').value.trim();
   if (!comp || !email) {
@@ -1149,11 +1294,8 @@ async function submitCreateSchedule() {
   }
 }
 
-// ------------------------------------------------------------------------------
-// [관리자 탭 3] 사전서류 AI 관제 · 수동 개시 안내메일 · 미비 알람/감점 확정
-// ------------------------------------------------------------------------------
 function renderAdminPreDocTab(sel) {
-  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  if (!sel) return `<div class="card">등록된 방문점검 일정이 없습니다. [➕ 신규 일정 · 맞춤항목 세팅]에서 먼저 일정을 등록해 주세요.</div>`;
   const s = sel.schedule;
   const sc = sel.scorecard;
   const portalUrl = `${window.location.origin}/?token=${encodeURIComponent(s.접속토큰)}`;
@@ -1277,11 +1419,8 @@ async function saveAdminDocOverride(visitId, itemId) {
   }
 }
 
-// ------------------------------------------------------------------------------
-// [관리자 탭 4] 현장 모바일 촬영 · 한 줄 메모 · 인터뷰 마감 (수기 엑셀 Zero)
-// ------------------------------------------------------------------------------
 function renderAdminOnSiteTab(sel) {
-  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  if (!sel) return `<div class="card">등록된 방문점검 일정이 없습니다.</div>`;
   const s = sel.schedule;
   const sc = sel.scorecard;
   const siteItems = [];
@@ -1381,7 +1520,6 @@ async function handleOnsitePhotoCapture(itemId, fileInput) {
   }
   fileInput.value = '';
 
-  const scoreSel = document.querySelector(`.onsite-score-sel[data-iid="${itemId}"]`);
   const curMemos = {};
   document.querySelectorAll('.onsite-memo-inp').forEach(inp => { curMemos[inp.getAttribute('data-iid')] = inp.value; });
   const curScores = {};
@@ -1441,9 +1579,6 @@ async function submitOnsiteInspection(visitId, runAiPolish) {
   }
 }
 
-// ------------------------------------------------------------------------------
-// [관리자 탭 5] 연세포털 전자결재 표 원클릭 복사 + 사진 삽입 엑셀(.xlsx) & PDF
-// ------------------------------------------------------------------------------
 function buildApprovalTablePureHtml(sel) {
   const s = sel.schedule;
   const p = sel.profile || {};
@@ -1544,7 +1679,7 @@ function buildApprovalTablePureHtml(sel) {
 }
 
 function renderAdminReportTab(sel) {
-  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  if (!sel) return `<div class="card">등록된 방문점검 일정이 없습니다.</div>`;
   const s = sel.schedule;
   const sc = sel.scorecard;
   const docTitle = `${s.업체명} 협력업체 방문점검 결과`;
@@ -1659,9 +1794,7 @@ async function copyApprovalRichHtml() {
       showToast('✅ 결재 기안문 표가 서식 그대로 복사되었습니다! 연세포털 본문에 Ctrl+V 로 붙여넣으세요.');
       return;
     }
-  } catch (_err) {
-    // 브라우저 권한 정책으로 ClipboardItem 실패 시 DOM 선택 복사로 폴백
-  }
+  } catch (_err) {}
 
   if (container) {
     const range = document.createRange();
