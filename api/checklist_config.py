@@ -148,10 +148,9 @@ COVER_PROFILE_FIELDS: List[Dict[str, Any]] = [
 ]
 
 # ------------------------------------------------------------------------------
-# 5. 통합 점검 항목 마스터 (사전 서류 AX 항목 + 현장 방문·인터뷰 전용 항목)
-#   - stage: "PRE_DOC" (업체 사전 업로드 + AI 정밀 채점)
-#   - stage: "ON_SITE" (심사원 현장 사진 촬영 + 한 줄 메모/인터뷰)
-#   - 각 영역(SEC1~SEC6) 내에서 활성화된 항목들의 배점 합계를 100%로 자동 환산하여 기존 보고서 수식과 일치시킴
+# 5. 통합 점검 항목 마스터 (사전 서류 19개 + 현장 방문·인터뷰 12개 = 총 31개 정예)
+#   - 전임자 7개사 엑셀 확인사항의 법적/수치 기준(조도 540Lux, 잔류염소/pH/탁도,
+#     CIP 4대 기록, 알레르기 하부보관, 중대시민재해 반기점검, 대표자명 일치) 내재화
 # ------------------------------------------------------------------------------
 MASTER_CHECKLIST: List[Dict[str, Any]] = [
     # ==================== [1. 법규관리 (SEC1)] ====================
@@ -165,8 +164,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "영업허가증(신고증·등록증) 및 사업자등록증 사본을 함께 제출해 주십시오. (비접촉 외포장 등 영업신고 비대상 제조업은 공장등록증 + 사업자등록증 제출)",
-        "ai_criteria": "영업소 명칭, 소재지, 대표자 성명이 일치하는지 확인. 사업자등록증만 내고 인허가증(영업신고증/공장등록증)이 누락되었으면 일부 미흡 지적.",
+        "guide": "영업허가증(신고증·등록증) 및 사업자등록증 사본 제출. (신고면적 vs 공장등록면적 일치, 가설건축물 존치기간 확인)",
+        "ai_criteria": "영업소 명칭·소재지·대표자 일치 여부 및 인허가 누락 여부 검증.",
         "critical_auto_fail_check": True,
     },
     {
@@ -178,10 +177,10 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "weight": 20,
         "types": ["TYPE_A", "TYPE_D"],
         "switch_key": "is_importer",
-        "reverse_switch": True,  # TYPE_D의 경우 국내 유통(is_importer=False)일 때만 활성화, TYPE_A는 상시 활성화
+        "reverse_switch": True,
         "always_on_types": ["TYPE_A"],
-        "guide": "연세유업에 납품하시는 대표 품목(1종 이상)의 품목제조보고서 사본을 제출해 주십시오. (제품명, 원재료명 및 배합비율, 소비기한 확인용)",
-        "ai_criteria": "납품 예정 품목명과 품목제조보고서 상의 제품명·소비기한 일치 여부 확인. 전혀 다른 타사 품목 보고서를 제출하면 서류불일치 판정.",
+        "guide": "연세유업 납품 대표 품목 품목제조보고서 제출 (생산개시 후 7일 이내 보고·표시사항·소비기한 일치 확인).",
+        "ai_criteria": "납품 품목명·소비기한 일치 및 타사/무관 품목 오제출 검증.",
     },
     {
         "id": "DOC_LEG_03",
@@ -193,8 +192,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_D"],
         "switch_key": "is_importer",
         "reverse_switch": False,
-        "guide": "연세유업에 납품하시는 수입 원부자재의 최근 통관 수입신고확인증(수입신고필증) 사본 1부를 제출해 주십시오.",
-        "ai_criteria": "수입신고확인증 내 품목명, 제조국, 소비기한(유통기한) 및 통관 적합 여부 확인.",
+        "guide": "수입 원부자재 최근 통관 수입신고확인증 사본 제출.",
+        "ai_criteria": "품목명·제조국·소비기한·통관 적합 여부 검증.",
     },
     {
         "id": "DOC_LEG_04",
@@ -206,8 +205,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "보유하고 계신 유효기간 내의 HACCP, FSSC22000, ISO9001/14001, 유기가공 등 인증서 사본을 제출해 주십시오.",
-        "ai_criteria": "2026년 현재일 기준으로 인증서 유효기간이 만료되지 않았는지, 인증 유형·품목 범위가 납품 품목을 포함하는지 엄격 확인. 유효기간 경과 시 기한경과 부적합 알람.",
+        "guide": "유효기간 내 HACCP·FSSC22000·ISO·유기가공 인증서 제출 (납품 품목 포함 여부 확인).",
+        "ai_criteria": "2026년 기준 유효기간 경과 및 품목 범위 누락 여부 검증.",
     },
     {
         "id": "DOC_LEG_05",
@@ -216,11 +215,11 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 5,
         "title": "작업자 건강진단결과서 (보건증)",
         "weight": 20,
-        "types": ["TYPE_A"],  # 데이터 검증 반영: 부자재(TYPE_B/C)·유통(TYPE_D) 보건증 요구 폐지!
+        "types": ["TYPE_A"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "작업장 출입 근로자(대표 샘플 2~3명 또는 관리대장+개별 보건증)의 최근 1년 이내 발급된 건강진단결과서(보건증) 사본을 제출해 주십시오. (일반 직장인 건강검진표나 영수증은 인정되지 않습니다.)",
-        "ai_criteria": "반드시 식품위생 분야 '건강진단결과서(보건증)'여야 하며, 검진일로부터 1년(유예 1개월 포함 13개월) 이내인지 날짜를 계산해 검증. 일반건강검진표·품의서·영수증 제출 시 서류불일치 감점, 1년 초과 시 기한경과 감점.",
+        "guide": "작업장 출입 인원 최근 1년 이내 보건증 제출 (일반건강검진표·영수증 불가).",
+        "ai_criteria": "식품위생 보건증 여부 및 1년(유예 포함 13개월) 이내 유효기간 검증.",
     },
     {
         "id": "DOC_LEG_06",
@@ -229,11 +228,11 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 6,
         "title": "법정 식품위생교육 수료증",
         "weight": 15,
-        "types": ["TYPE_A", "TYPE_B", "TYPE_D"],  # 직접접촉 용기포장업(TYPE_B)은 살리고 외박스·세제(TYPE_C)는 제외
+        "types": ["TYPE_A", "TYPE_B", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1년 이내 이수한 해당 영업종류(식품제조가공업, 용기·포장지제조업, 수입식품등 수입판매업 등)의 법정 위생교육 수료증 사본을 제출해 주십시오.",
-        "ai_criteria": "1) 수료증 연도가 최근 1년 이내(2025~2026년)인지, 2) 영업신고증 상의 대표자명/업종과 수료증 기재 내역이 일치하는지 확인(대표자 변경 미반영 주의). 산업안전보건교육 등 무관한 수료증 제출 시 서류불일치 판정.",
+        "guide": "최근 1년 이내 법정 위생교육 수료증 제출 (대표자 변경 시 수료증 대표자명 일치 필수).",
+        "ai_criteria": "2025~2026년 이수 여부, 영업종류 적합성, 대표자명 일치 여부 검증.",
     },
     {
         "id": "DOC_LEG_07",
@@ -245,20 +244,20 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1개월 이내의 원재료 입고·사용·재고 내역(원료수불부) 또는 Lot/소비기한별 출고 수불 관리 대장(ERP 캡처·엑셀 모두 가능)을 제출해 주십시오.",
-        "ai_criteria": "최근(2026년 내) 날짜의 입출고 일자, 품목명, 수량 또는 LOT/소비기한 추적 기록이 포함되어 있는지 확인. 수년 전 과거 자료 제출 시 구버전 알람.",
+        "guide": "최근 1개월 내 원료수불부 또는 LOT/소비기한별 출고 이력 제출.",
+        "ai_criteria": "최신성(2026년) 및 LOT/수량 추적 기록 포함 여부 검증.",
     },
     {
         "id": "SITE_LEG_08",
         "section": "SEC1",
         "stage": "ON_SITE",
         "no": 8,
-        "title": "[현장/인터뷰] 최근 1년 행정처분 · 식중독균 검출 이력 및 공장 허가면적 일치 확인",
+        "title": "[현장/인터뷰] 행정처분·식중독균 이력, 허가면적 일치 및 중대시민재해 반기점검",
         "weight": 10,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1년간 행정처분·회수 이력 유무 인터뷰 및 인허가 시설배치도와 실제 현장 구획 일치 확인 (식중독균 검출 등 중대 법적 위반 시 자동부적합 체크)",
+        "guide": "최근 1년 행정처분·회수 이력, 공장 허가면적·시설배치 일치, 중대시민재해(식품위생) 반기 1회 점검 여부 확인.",
         "ai_criteria": "",
     },
 
@@ -273,8 +272,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1개월 내 작성된 핵심 공정(살균·금속검출·여과 등) CCP 모니터링 일지를 제출해 주십시오. (비HACCP 업종은 배합·가열·여과 등 핵심 제조공정 일지 제출)",
-        "ai_criteria": "1) 일지 양식 내 한계기준(상·하한치) 명시 여부, 2) 생산 시작·중간·종료 주기별 누락 없는 기록 여부, 3) 작성자 및 최종 승인자(결재란) 서명 완비 여부, 4) 최근 1개월 이내 작성본인지 정밀 검증.",
+        "guide": "최근 1개월 CCP/공정일지 제출 (한계기준 상·하한치, 주기별 기록, 작성자·승인자 결재 포함).",
+        "ai_criteria": "한계기준 명시, 기록 누락, 결재 서명, 최신성 검증.",
     },
     {
         "id": "DOC_HAC_02",
@@ -286,20 +285,20 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A"],
         "switch_key": "has_haccp_cert",
         "reverse_switch": False,
-        "guide": "최근 1년 이내 실시한 CCP 및 HACCP 시스템 연간 유효성 검증 보고서(또는 한계기준 유효성 평가 자료)를 제출해 주십시오.",
-        "ai_criteria": "연간 유효성 검증 실시 일자(최근 1년 내), 검증 항목 및 적합 판정, 결재 서명 유무 확인.",
+        "guide": "최근 1년 내 CCP·HACCP 연간 유효성 검증 보고서 제출.",
+        "ai_criteria": "검증일자·적합판정·결재 서명 확인.",
     },
     {
         "id": "SITE_HAC_03",
         "section": "SEC2",
         "stage": "ON_SITE",
         "no": 3,
-        "title": "[현장/인터뷰] 현장 공정흐름도 일치성 & CCP 설비 판넬 실제 세팅값 · 작업자 이탈조치 숙지",
+        "title": "[현장/인터뷰] 공정흐름도 일치, CCP 설비 세팅값 및 이탈조치 숙지",
         "weight": 40,
         "types": ["TYPE_A"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "① 사전 제출된 CCP 일지 기록 시간/온도와 현장 설비 판넬 실제 설정값 대조, ② 금속검출기 시편(Test Piece) 리젝터 정상 작동 테스트, ③ 현장 담당자 한계기준 이탈 시 조치절차 인터뷰",
+        "guide": "CCP 판넬 실측값·기록 대조, 금속검출 시편 리젝터 작동, 이탈 시 조치절차 인터뷰.",
         "ai_criteria": "",
     },
 
@@ -314,8 +313,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "교차오염 방지를 위해 청결구역(준청결)과 일반구역이 구분 표시된 작업장 평면도 또는 설비 배치도를 제출해 주십시오.",
-        "ai_criteria": "작업장 도면 내 공실 명칭 및 구역 구분(청결/일반 또는 작업 구획)이 식별 가능한지 확인.",
+        "guide": "청결·일반구역 및 물류/작업자 동선이 표시된 평면도 제출.",
+        "ai_criteria": "공실 명칭 및 구역 구분 식별 가능 여부 확인.",
     },
     {
         "id": "DOC_WRK_02",
@@ -324,12 +323,12 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 2,
         "title": "작업장 조도(조명) 점검 일지",
         "weight": 15,
-        "types": ["TYPE_A", "TYPE_B", "TYPE_C"],  # 사용자 피드백 반영: 부자재 조도 검수 유지!
+        "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "has_visual_inspection_lighting",
         "reverse_switch": False,
-        "always_on_types": ["TYPE_A", "TYPE_B"],  # 식품·직접부자재는 상시 필수, 외박스(TYPE_C)만 스위치 연동
-        "guide": "최근 실시한 작업실·검수구역 조도(Lux) 측정 일지 또는 조명·비산방지 커버 정기 점검표를 제출해 주십시오.",
-        "ai_criteria": "각 작업 구역별 조도(Lux) 실측치(검사구역 540Lux 권장 등) 또는 조명 파손·비산방지 점검 기록과 최근 점검일자·결재 서명 확인.",
+        "always_on_types": ["TYPE_A", "TYPE_B"],
+        "guide": "조도 측정 일지 제출 (검사·계량구역 540Lux 권장, 일반 220Lux, 보관 110Lux 및 조명 비산방지 확인).",
+        "ai_criteria": "조도 실측치·조명 점검일·결재 서명 확인.",
     },
     {
         "id": "DOC_WRK_03",
@@ -338,12 +337,12 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 3,
         "title": "작업장 공중낙하세균(청정도) · 공조 관리 성적서",
         "weight": 15,
-        "types": ["TYPE_A", "TYPE_B"],  # 직접접촉 포장재(TYPE_B)는 용기미생물·공조점검까지 폭넓게 인정
+        "types": ["TYPE_A", "TYPE_B"],
         "switch_key": "has_haccp_cert",
         "reverse_switch": False,
         "always_on_types": ["TYPE_B"],
-        "guide": "최근 실시한 작업장 공중낙하세균 검사 일지(성적서)를 제출해 주십시오. (직접접촉 포장재 제조사는 작업실 낙하균 성적서, 용기 내면 미생물 성적서, 공조필터 교체점검표 중 1종 제출 가능)",
-        "ai_criteria": "낙하세균 측정 결과(적합 판정) 또는 포장용기 미생물/공조 청정도 관리 기록의 최신성(최근 1년 내) 및 승인 서명 확인. 대기오염 배출가스 측정부와 혼동 제출 시 서류불일치 판정.",
+        "guide": "낙하세균 성적서 제출 (TYPE_B는 용기미생물 성적서 또는 공조필터 교체표 인정).",
+        "ai_criteria": "적합 판정·최신성·결재 서명 확인 (대기배출가스 기록부 오제출 알람).",
     },
     {
         "id": "DOC_WRK_04",
@@ -355,21 +354,21 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "공정 중 이물 제어를 위한 금속검출기, 자석봉(가우스 측정), 여과망/체, 에어세척장치, 끈끈이매트 등 이물관리 설비의 최근 점검 일지를 제출해 주십시오.",
-        "ai_criteria": "이물제어 장치 점검 주기 준수 여부(생산 중 주기적 점검 누락 여부), 이상 유무 판정 및 결재 서명 확인.",
+        "guide": "금속검출·자석봉·여과망·에어세척 점검 일지 제출.",
+        "ai_criteria": "주기 준수·이상 유무·결재 서명 확인.",
     },
     {
         "id": "SITE_WRK_05",
         "section": "SEC3",
         "stage": "ON_SITE",
         "no": 5,
-        "title": "[현장촬영] 작업장 건물 내벽·바닥·배수로·에어컨/공조기 청결 및 밀폐 상태",
+        "title": "[현장촬영] 건물 내벽·바닥·배수로·공조/에어컨·밀폐 및 이격(10~15cm)",
         "weight": 20,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "has_own_warehouse",
         "reverse_switch": False,
         "always_on_types": ["TYPE_A", "TYPE_B", "TYPE_C"],
-        "guide": "바닥 파손/물고임, 배수로 퇴적물, 천장 응축수, 에어컨·선풍기·노즐 곰팡이, 외부 연결 스피드도어/에어커튼 밀폐 및 벽면 이격(10~15cm) 보관 상태 육안 점검",
+        "guide": "바닥·배수로·천장·에어컨/노즐 곰팡이, 출입문 밀폐, 5mm 틈새, 벽면 이격(10~15cm) 확인.",
         "ai_criteria": "",
     },
     {
@@ -377,12 +376,12 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "section": "SEC3",
         "stage": "ON_SITE",
         "no": 6,
-        "title": "[현장촬영] 공정 중 이물 혼입 위험 (여과망 파손·부적절 도구·불용자재 방치)",
+        "title": "[현장촬영] 공정 이물위험·여과망 상태·불용/테스트자재·분말 국소배기",
         "weight": 20,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "배합/충진 라인 노출부 보호커버, 여과망 철사 벌어짐, 목재/철수세미/일반 커터칼 반입 여부, 부적합품·테스트 불용 샘플 식별·밀봉 상태 확인",
+        "guide": "여과망 파손, 반입 금지 도구, 부적합품·테스트 불용 샘플 덮개/식별, 분말 계량·투입 집진/배기 관리 확인.",
         "ai_criteria": "",
     },
 
@@ -397,8 +396,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1개월 내 작성된 작업장 환경 위생점검일지 또는 작업자 출입·위생복장 일일 점검표를 제출해 주십시오.",
-        "ai_criteria": "최근 1개월 이내 점검 일자, 위생 점검 항목별 적부 표시 및 담당자·승인자 결재 서명 유무 확인.",
+        "guide": "최근 1개월 작업장·출입·위생복장 일일 점검표 제출.",
+        "ai_criteria": "최근성·적부 표시·결재 서명 확인.",
     },
     {
         "id": "DOC_HYG_02",
@@ -410,8 +409,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "현장 작업자를 대상으로 자체 실시한 최근 정기 위생·품질 교육일지(교육일자, 교육내용, 참석자 자필 서명부 포함)를 제출해 주십시오.",
-        "ai_criteria": "단순 연간 계획서나 외부 수료증이 아닌 '사내 자체 교육 실시 기록(일시·내용·참석자 서명·부서장 결재)'이 모두 포함되어 있는지 확인. 결재란 미서명 또는 서명부 누락 시 일부 미흡 알람.",
+        "guide": "자체 교육일지 제출 (위생 월1회·HACCP 분기1회·알레르기 연1회 주기, 야간/교대 2차 구분 및 결재 포함).",
+        "ai_criteria": "일시·내용·참석자 서명·부서장/팀장 결재 누락 여부 검증.",
     },
     {
         "id": "DOC_HYG_03",
@@ -424,21 +423,21 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "switch_key": "has_own_warehouse",
         "reverse_switch": False,
         "always_on_types": ["TYPE_A", "TYPE_B", "TYPE_C"],
-        "guide": "전문 방역업체 정기 소독증명서(또는 모니터링 결과 보고서)와 자체 방충·방서 점검일지 중 최근 자료를 제출해 주십시오.",
-        "ai_criteria": "최근 3개월 이내 실시된 소독일자, 방역 구역/포획 현황 및 확인 서명 유무 검증.",
+        "guide": "최근 3개월 방역 소독증명서 또는 해충 모니터링 리포트 제출.",
+        "ai_criteria": "소독일·구역/포획 현황·서명 확인.",
     },
     {
         "id": "SITE_HYG_04",
         "section": "SEC4",
         "stage": "ON_SITE",
         "no": 4,
-        "title": "[현장촬영] 위생전실 · 탈의실 구분보관 및 현장 방충설비(포충등·쥐트랩) 작동 상태",
+        "title": "[현장촬영] 위생전실·탈의실 구분보관 및 포충등·쥐트랩 이동경로",
         "weight": 25,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "has_own_warehouse",
         "reverse_switch": False,
         "always_on_types": ["TYPE_A", "TYPE_B", "TYPE_C"],
-        "guide": "① 위생전실 신발장/탈의실 내 일상복·개인물품(로션·차키·음료)과 위생복 혼용 보관 여부, ② 손세척·소독 설비 및 외부인 출입 건강설문 기록, ③ 포충등 전원 가동·해충 과다 포집 방치 및 쥐트랩 양옆 이동경로 확보 상태 확인",
+        "guide": "신발장·탈의실 개인물품 혼용, 손세척/소독 설비, 출입 건강설문, 포충등 가동 및 쥐트랩 양옆 개방 확인.",
         "ai_criteria": "",
     },
 
@@ -453,8 +452,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "연세유업에 납품하시는 대표 품목의 가장 최근 법정 자가품질검사 성적서(부자재는 기구·용기포장 유해물질 시험성적서, 수입·유통 및 세제류는 제품 공인성적서/COA)를 제출해 주십시오.",
-        "ai_criteria": "1) 성적서 품목명이 당사 납품 품목(또는 동일 식품유형/재질)과 일치하는지, 2) 검사일자가 법정 주기 및 최근 1년 이내인지, 3) 전 항목 '적합' 판정인지 확인. 타 품목 성적서나 수년 전 성적서 제출 시 즉시 알람.",
+        "guide": "납품 대표 품목 자가품질검사 또는 용기포장·COA 공인성적서 제출.",
+        "ai_criteria": "품목 일치·주기/최신성·전 항목 적합 판정 검증.",
     },
     {
         "id": "DOC_INS_02",
@@ -466,8 +465,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "최근 1개월 내 자체 실시한 완제품 Lot별 출하(규격·관능·미생물·외관·치수 등) 검사일지를 제출해 주십시오.",
-        "ai_criteria": "최근 1개월 내 검사일자, 검사항목별 실측치, 최종 적합 판정 및 최종 결재권자 승인 서명 누락 여부를 엄격 확인.",
+        "guide": "최근 1개월 LOT별 출하 검사일지 제출.",
+        "ai_criteria": "최근성·실측치·적합 판정·최종 결재 서명 확인.",
     },
     {
         "id": "DOC_INS_03",
@@ -479,8 +478,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "대표 투입 원부재료(또는 입고 상품)의 ① 입고검수 일지 및 ② 공급사로부터 수취한 시험성적서(COA) 또는 원산지증명서 사본을 제출해 주십시오. (대표 1품목 기준 제출 시 인정)",
-        "ai_criteria": "입고 시점의 검수 기록과 원부재료 COA(또는 원산지/규격 성적서)가 최소 1종 이상 최근 자료로 구비되어 있는지 확인.",
+        "guide": "대표 원부재료 입고검수 일지 및 COA/원산지증명서 제출.",
+        "ai_criteria": "검수 기록 및 성적서 구비·최신성 확인.",
     },
     {
         "id": "DOC_INS_04",
@@ -493,8 +492,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "switch_key": "has_own_warehouse",
         "reverse_switch": False,
         "always_on_types": ["TYPE_A", "TYPE_B", "TYPE_C"],
-        "guide": "현장 및 실험실 계측기(온도계, 저울, 압력계 등)의 최신 검교정 성적서(차기 교정일 확인) 또는 연간 검교정 이력 리스트를 제출해 주십시오.",
-        "ai_criteria": "교정 유효기간(통상 1년) 경과 여부, 사용 온도 범위에 맞는 교정 범위 설정 여부, 리스트와 성적서 일자 일치성 확인.",
+        "guide": "온도계·저울·압력계 검교정 성적서 및 리스트 제출 (교정필증 일자 일치 확인).",
+        "ai_criteria": "유효기간·교정범위·리스트 일자 일치 여부 검증.",
     },
     {
         "id": "DOC_INS_05",
@@ -503,11 +502,11 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 5,
         "title": "CIP 세척·소독 관리일지 (농도·온도·잔류세제 검증)",
         "weight": 15,
-        "types": ["TYPE_A"],  # 데이터 검증 반영: 부자재·세제·유통 CIP 완전 제외
+        "types": ["TYPE_A"],
         "switch_key": "has_cip",
         "reverse_switch": False,
-        "guide": "최근 작성된 CIP 세척 관리일지(세척 시간, 세척수 온도, 세제 농도/전도도, 잔류세제 pH 검증 기록 포함)를 제출해 주십시오.",
-        "ai_criteria": "CIP 일지 내에 ① 세척 온도, ② 세제 농도(또는 전도도), ③ 헹굼 후 잔류세제 확인 기록이 누락 없이 모두 기재되어 있는지 정밀 대조.",
+        "guide": "CIP 관리일지 제출 (시간·세척온도·세제농도·잔류세제 pH 4대 기록 필수).",
+        "ai_criteria": "4대 필수 기록 누락 여부 정밀 대조.",
     },
     {
         "id": "DOC_INS_06",
@@ -516,24 +515,24 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 6,
         "title": "용수 수질검사 성적서 및 저수조 청소필증",
         "weight": 10,
-        "types": ["TYPE_A"],  # 데이터 검증 반영: 부자재·유통 수질/저수조 기본 제외, 식품 제조사 중 지하수/저수조 보유 시 활성화
+        "types": ["TYPE_A"],
         "switch_key": "has_water_tank",
         "reverse_switch": False,
-        "guide": "지하수 사용 시 최근 수질검사 성적서(음료류 6개월, 일반 1년 이내), 저수조 보유 시 반기 1회 저수조 청소·소독필증(잔류염소·pH·탁도 점검 포함)을 제출해 주십시오.",
-        "ai_criteria": "채수일자 명시 및 유효기간(6개월/1년) 준수 여부 확인. 폐수·오수 방류수 측정기록부를 잘못 제출한 경우 즉시 서류불일치 부적합 알람.",
+        "guide": "지하수 수질성적서(음료 6개월/일반 1년) 및 저수조 반기 청소필증(잔류염소 0.1~4.0mg/L, pH 5.8~8.5, 탁도 0.5NTU 이하).",
+        "ai_criteria": "채수일·기준 충족·폐수기록부 오제출 여부 검증.",
     },
     {
         "id": "SITE_INS_07",
         "section": "SEC5",
         "stage": "ON_SITE",
         "no": 7,
-        "title": "[현장촬영] 현장 계측기 교정필증 부착 · 보존샘플 관리 및 기록 진위(사전 허위기재/수정테이프) 확인",
+        "title": "[현장촬영] 교정필증 부착·보존샘플 및 기록 진위(허위기재/수정테이프/배양시간)",
         "weight": 10,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "has_own_warehouse",
         "reverse_switch": False,
         "always_on_types": ["TYPE_A", "TYPE_B", "TYPE_C"],
-        "guide": "① 현장 온도계·저울 검교정 필증 업데이트 부착 상태, ② 소비기한 보존샘플실 관리, ③ 현장 작업일지 수정테이프 사용이나 작업 전 미리 적어둔 허위 기록·pH 페이퍼 재사용 여부 점검",
+        "guide": "현장 교정필증, 소비기한 보존샘플, 일지 수정테이프·사전작성 여부, 건조필름 24±2시간 판독 준수 확인.",
         "ai_criteria": "",
     },
 
@@ -548,8 +547,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "원부자재 및 완제품의 적정 보관조건, 선입선출, 벽면·바닥 이격, 부적합품 구분 보관 절차가 명시된 보관관리 기준서(또는 입고·보관 매뉴얼)를 제출해 주십시오.",
-        "ai_criteria": "보관관리 기준서(절차서) 문서의 존재 및 승인본 여부 확인.",
+        "guide": "보관조건·선입선출·이격·부적합품 구분 절차가 명시된 기준서 제출.",
+        "ai_criteria": "승인본 여부 및 보관 기준 포함 확인.",
     },
     {
         "id": "DOC_QMS_02",
@@ -558,11 +557,11 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 2,
         "title": "냉장 · 냉동 창고(및 운송차량) 온도 모니터링 일지",
         "weight": 20,
-        "types": ["TYPE_A", "TYPE_D"],  # 데이터 검증 반영: 상온 전용인 부자재·세제(TYPE_B/C) 완전 제외, 식품·유통도 스위치 연동
+        "types": ["TYPE_A", "TYPE_D"],
         "switch_key": "has_cold_storage",
         "reverse_switch": False,
-        "guide": "최근 1개월 내 냉장·냉동 보관창고의 일일 온도 점검 일지(일 2회 이상) 또는 냉장·냉동 배송차량 타코메타 기록지를 제출해 주십시오.",
-        "ai_criteria": "보관 온도 관리기준 명시 여부, 최근 1개월 내 실제 온도 기록치의 기준 이탈 여부 확인. 단순 기준서만 내고 실제 온도 기록지가 없으면 일부 미흡 판정.",
+        "guide": "최근 1개월 냉장·냉동 창고/차량 온도 기록지 제출.",
+        "ai_criteria": "기준 이탈 여부 및 실기록 존재 확인.",
     },
     {
         "id": "DOC_QMS_03",
@@ -574,8 +573,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "작업장 및 설비에 사용하는 세척제, 살균소독제, 식품등급 윤활제(H1) 등의 물질안전보건자료(MSDS) 또는 화학물질 관리대장·현장 비치 사진을 제출해 주십시오.",
-        "ai_criteria": "사용 화학물질의 MSDS 문서 또는 화학물질 수불·비치 증빙 사진 적정성 확인.",
+        "guide": "세척·소독·윤활제 MSDS 또는 관리대장·비치 사진 제출.",
+        "ai_criteria": "MSDS/관리대장 적정성 확인.",
     },
     {
         "id": "DOC_QMS_04",
@@ -587,8 +586,8 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "고객 클레임·부적합품 발생 시 처리 기준서(또는 실제 원인분석·개선 대장)나 연간 모의회수 훈련 기록 중 1종 이상을 제출해 주십시오.",
-        "ai_criteria": "클레임/부적합 처리 절차서, 실제 클레임 대책 보고서, 또는 모의회수 훈련 기록 중 1개 이상 확인 시 적합 인정.",
+        "guide": "클레임·부적합 기준서 또는 회수매뉴얼(2025.03 개정) 반영 모의회수 기록 제출.",
+        "ai_criteria": "절차서·대책보고서·모의회수 기록 중 1종 이상 확인.",
     },
     {
         "id": "DOC_QMS_05",
@@ -597,23 +596,23 @@ MASTER_CHECKLIST: List[Dict[str, Any]] = [
         "no": 5,
         "title": "하위 협력업체(원료·자재 공급사) 평가 · 점검 기록",
         "weight": 15,
-        "types": ["TYPE_A", "TYPE_B", "TYPE_C"],  # 데이터 검증 반영: 유통 무역상(TYPE_D) 미보유율 73.7% 항목 제외
+        "types": ["TYPE_A", "TYPE_B", "TYPE_C"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "귀사에 원료·자재를 공급하는 협력업체를 선정·평가하는 기준서 또는 연간 협력사 점검 계획/평가표를 제출해 주십시오.",
-        "ai_criteria": "협력업체 관리 규정(기준서) 또는 실제 공급사 평가표/점검 기록 존재 여부 확인.",
+        "guide": "공급사 선정·평가 기준서 또는 연간 점검 계획/평가표 제출.",
+        "ai_criteria": "관리 규정 또는 평가 기록 확인.",
     },
     {
         "id": "SITE_QMS_06",
         "section": "SEC6",
         "stage": "ON_SITE",
         "no": 6,
-        "title": "[현장촬영/인터뷰] 알레르기 구분보관 · 화학제 시건 · 냉장실 실측온도 및 원료/공급망 변동 인터뷰",
+        "title": "[현장촬영/인터뷰] 알레르기 하부보관·화학제 시건·개봉원료 기한 및 공급망 이슈",
         "weight": 20,
         "types": ["TYPE_A", "TYPE_B", "TYPE_C", "TYPE_D"],
         "switch_key": "",
         "reverse_switch": False,
-        "guide": "① 알레르기 유발 원료 하부 구분보관 및 전용 계량도구(스쿱) 분리 상태, ② 유해 화학제 별도 시건 보관, ③ 냉장/냉동창고 현장 실제 온도계 일치 확인, ④ 주요 원료사 변경·신규 설비·이슈사항 담당자 심층 인터뷰",
+        "guide": "알레르기 원료/도구 하부 구분, 화학제 시건, 재냉동·개봉원료 기한, 원료사/설비 변경 인터뷰.",
         "ai_criteria": "",
     },
 ]
@@ -658,7 +657,6 @@ def get_active_checklist_for_partner(
 
 # ------------------------------------------------------------------------------
 # 7. 방문점검 사전 서류 전용 Gemini Vision 정밀 검증 프롬프트 빌더
-#   - 서류 불일치 / 유효기간 경과(구버전) / 결재·기준 누락을 명확히 구분해 알람 태그 생성
 # ------------------------------------------------------------------------------
 def build_preaudit_ai_prompt(
     company_name: str,
@@ -672,13 +670,13 @@ def build_preaudit_ai_prompt(
     half_w = int(round(max_w * 0.5))
 
     return f"""당신은 연세유업 아산공장 식품안전팀의 방문점검 사전 서류 정밀 검증 AI 심사원입니다.
-제출된 모든 파일(문서/이미지/PDF)을 팩트 기반으로 면밀히 스캔하여 아래 기준에 따라 엄격하게 판독하십시오.
-추정이나 막연한 호의적 해석을 금지하며, 문서에서 실제로 눈으로 확인되는 날짜·품목명·서명·수치만 인정합니다.
+제출된 파일(문서/이미지/PDF)을 팩트 기반으로 면밀히 스캔하여 엄격하게 판독하십시오.
+추정이나 막연한 호의적 해석을 금지하며, 문서에서 실제로 확인되는 날짜·품목명·서명·수치만 인정합니다.
 
 [점검 기준 시점 및 대상 업체 정보]
 - 현재 기준 연도: 2026년 (예정 방문일: {visit_date or '2026년 하반기'})
 - 협력업체명: {company_name} ({partner_type_label})
-- 대표자명(사전 등록값): {ceo_name or '미입력'}
+- 대표자명: {ceo_name or '미입력'}
 - 연세유업 납품 품목: {supplied_items or '미입력'}
 
 [현재 검증 항목]
@@ -686,23 +684,20 @@ def build_preaudit_ai_prompt(
 - 업체 제출 안내 기준: {item_obj.get('guide')}
 - 핵심 팩트 체크포인트: {item_obj.get('ai_criteria')}
 
-[필수 결함 탐지 및 알람 분류 규칙]
-1. 정상 적합 (`PASS` -> {max_w}점):
-   - 항목 목적에 부합하는 유효기간 내의 최신 서류이며 필수 요건(품목·적합판정·서명 등)이 확인됨.
-2. 일부 미흡 / 결재·기준 누락 (`WARN_PARTIAL` -> {half_w}점):
-   - 관련 서류는 맞으나 최종 승인자 결재 서명 공란, 한계기준/채수일 미기재, 대표자 변경 미반영, 일부 부속 페이지 누락 등 보완 또는 현장 확인이 필요한 결함이 있음.
-3. 유효기간 경과 / 구버전 서류 (`ALERT_EXPIRED` -> 0점):
-   - 2026년 현재 기준으로 인증서·보건증(1년)·수질성적서 유효기간이 지났거나, 최근 기록이 아닌 과거 연도(예: 2019~2024년)의 오래된 일지/성적서를 제출함.
-4. 서류 불일치 / 무관한 파일 (`ALERT_MISMATCH` -> 0점):
-   - 요구한 항목과 다른 서류 제출 (예: 보건증 칸에 직장인 일반건강검진표/영수증, 수질검사 칸에 폐수·오수 측정기록부, 납품 품목과 전혀 무관한 타 품목 성적서, 백지/깨진 파일 등).
+[결함 분류 규칙]
+1. 정상 적합 (PASS -> {max_w}점): 유효기간 내 최신 서류이며 필수 요건·결재 충족.
+2. 일부 미흡 (WARN_PARTIAL -> {half_w}점): 결재 누락, 기준 일부 미기재, 대표자 변경 미반영 등 보완 필요.
+3. 기한경과/구버전 (ALERT_EXPIRED -> 0점): 유효기간 만료 또는 과거 연도 자료.
+4. 서류불일치 (ALERT_MISMATCH -> 0점): 요구 서류와 무관한 파일/타 품목/깨진 파일.
 
-반드시 아래 JSON 형식으로만 응답하십시오 (마크다운 코드블록 없이 순수 JSON 문자열만 출력):
+반드시 순수 JSON으로만 응답하십시오:
 {{
   "status_code": "PASS 또는 WARN_PARTIAL 또는 ALERT_EXPIRED 또는 ALERT_MISMATCH",
   "alert_badge": "적합 또는 결재·기준누락 또는 기한경과(구버전) 또는 서류불일치",
   "earned_score": {max_w} 또는 {half_w} 또는 0,
   "max_score": {max_w},
-  "detected_doc_date": "문서에서 확인된 발행일/점검일/유효기간 (없으면 '미확인')",
-  "summary_reason": "업체 및 심사원이 즉시 이해할 수 있는 1~2문장 팩트 판독 사유 (구체적 날짜·누락 항목 명시)",
-  "audit_deduction_note": "감점 시 최종 방문점검 결과보고서의 '개선요청(지적사항)' 란에 그대로 기재할 수 있는 개조식 지적 문구 (PASS일 경우 빈 문자열)"
+  "detected_doc_date": "확인된 날짜 또는 '미확인'",
+  "summary_reason": "1~2문장 팩트 판독 사유",
+  "audit_deduction_note": "감점 시 보고서 개선요청 개조식 문구 (PASS면 빈 문자열)"
 }}"""
+
