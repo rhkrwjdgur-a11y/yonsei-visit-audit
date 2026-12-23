@@ -1,19 +1,27 @@
 {
-  "version": 2,
-  "crons": [
-    {
-      "path": "/api/cron/daily-remind",
-      "schedule": "0 0 * * *"
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60
     }
-  ],
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
       "destination": "/api/index.py?__vc_path=/api/$1"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/admin",
       "destination": "/index.html"
+    },
+    {
+      "source": "/admin/(.*)",
+      "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/daily-remind",
+      "schedule": "0 0 * * *"
     }
   ]
 }
