@@ -333,6 +333,30 @@ def save_records_to_ws(ws, cols: List[str], records: List[Dict[str, Any]], prev_
         safe_ws_update(ws, matrix)
 
 
+def _build_master_seed_rows(src_items: List[Dict[str, Any]]) -> List[List[str]]:
+    seed_rows = [ITEMS_CFG_COLS]
+    for it in src_items:
+        t_set = set(it.get("types", []))
+        seed_rows.append([
+            it["id"],
+            it["section"],
+            it["stage"],
+            str(it["no"]),
+            it["title"],
+            str(it["weight"]),
+            "Y" if "TYPE_A" in t_set else "N",
+            "Y" if "TYPE_B" in t_set else "N",
+            "Y" if "TYPE_C" in t_set else "N",
+            "Y" if "TYPE_D" in t_set else "N",
+            it.get("switch_key", ""),
+            "Y" if it.get("reverse_switch") else "N",
+            ",".join(it.get("always_on_types", [])),
+            it.get("guide", ""),
+            it.get("ai_criteria", ""),
+        ])
+    return seed_rows
+
+
 def load_custom_master_checklist(sh, force: bool = False) -> List[Dict[str, Any]]:
     now_ts = time.time()
     if not force and _ITEMS_MASTER_CACHE["items"] is not None and (now_ts - _ITEMS_MASTER_CACHE["ts"] < 600.0):
@@ -343,6 +367,20 @@ def load_custom_master_checklist(sh, force: bool = False) -> List[Dict[str, Any]
     recs = rows_to_records(raw_rows)
     if not recs:
         return MASTER_CHECKLIST
+
+    # 기존 구버전 초기 시드가 남아 있는 경우 신규 31개 정예 기준표로 1회 자동 마이그레이션
+    has_legacy_seed = any("최근 1년 행정처분 · 식중독균 검출 이력" in r.get("항목명", "") for r in recs)
+    new_leg08_title = next((x["title"] for x in MASTER_CHECKLIST if x["id"] == "SITE_LEG_08"), "")
+    if has_legacy_seed and "중대시민재해" in new_leg08_title:
+        seed_matrix = _build_master_seed_rows(MASTER_CHECKLIST)
+        if len(raw_rows) > len(seed_matrix):
+            pad = [[""] * len(ITEMS_CFG_COLS) for _ in range(len(raw_rows) - len(seed_matrix))]
+            safe_ws_update(tabs["cfg"], seed_matrix + pad)
+        else:
+            safe_ws_update(tabs["cfg"], seed_matrix)
+        _ITEMS_MASTER_CACHE["items"] = [dict(x) for x in MASTER_CHECKLIST]
+        _ITEMS_MASTER_CACHE["ts"] = now_ts
+        return _ITEMS_MASTER_CACHE["items"]
 
     default_by_id = {x["id"]: x for x in MASTER_CHECKLIST}
     loaded: List[Dict[str, Any]] = []
@@ -392,6 +430,7 @@ def load_custom_master_checklist(sh, force: bool = False) -> List[Dict[str, Any]
         _ITEMS_MASTER_CACHE["ts"] = now_ts
         return loaded
     return MASTER_CHECKLIST
+
 
 
 # ==============================================================================
@@ -694,24 +733,35 @@ def polish_audit_summary_with_gemini(
     doc_deductions: List[Dict[str, str]],
     onsite_notes: List[Dict[str, str]],
     interview_memo: str,
+    best_practices: str = "",
+    process_ccp_memo: str = "",
 ) -> Dict[str, Any]:
     api_key = _clean_gemini_api_key()
     input_pack = {
         "company_name": company_name,
         "supplied_items": supplied_items,
+        "best_practices": best_practices,
+        "process_ccp_memo": process_ccp_memo,
+        "interview_memo": interview_memo,
         "pre_doc_issues": doc_deductions,
         "onsite_memos": onsite_notes,
-        "interview_memo": interview_memo,
     }
     if not api_key:
         lines = []
         idx = 1
+        if best_practices.strip():
+            lines.append(f"{idx}. [우수사례/특기] {best_practices.strip()}")
+            idx += 1
+        if process_ccp_memo.strip():
+            lines.append(f"{idx}. [설비/CCP 현황] {process_ccp_memo.strip()}")
+            idx += 1
         if interview_memo.strip():
             lines.append(f"{idx}. {interview_memo.strip()}")
             idx += 1
         for o in onsite_notes:
             if o.get("memo"):
-                lines.append(f"{idx}. [{o.get('title', '')}] {o['memo']}")
+                prefix = "[점수 미반영] " if o.get("is_recommend") and not str(o["memo"]).startswith("[점수 미반영]") else ""
+                lines.append(f"{idx}. [{o.get('title', '')}] {prefix}{o['memo']}")
                 idx += 1
         for d in doc_deductions:
             if d.get("note"):
@@ -720,12 +770,17 @@ def polish_audit_summary_with_gemini(
         return {"overall_opinion": "\n".join(lines), "polished_onsite": {}}
 
     prompt = (
-        "당신은 연세유업 아산공장 식품안전팀 심사원입니다. 아래 현장 간편 메모, 인터뷰 메모, 사전서류 미비 내역을 바탕으로 "
-        "1) 각 현장 간편 메모를 방문점검 보고서의 '개선요청' 란에 들어갈 정중한 개조식 지적 문구로 다듬고, "
-        "2) 전자결재 기안문('심사결과보고서' 표지 하단)의 '종합의견' 란에 들어갈 1~7번 번호 매긴 개조식 요약문을 작성하십시오.\n"
-        "팩트만 기재하고 입력되지 않은 수치나 사실을 절대 창작하지 마십시오.\n"
-        "반드시 아래 순수 JSON 형식으로만 반환하십시오:\n"
-        '{"polished_onsite": {"항목ID": "정식 개선요청 문구", ...}, "overall_opinion": "1. ...\\n2. ...\\n3. ..."}\n\n'
+        "당신은 연세유업 아산공장 식품안전팀 심사원입니다. 아래 입력 데이터를 바탕으로 방문점검 결과보고서 문구를 작성하십시오.\n\n"
+        "[작성 규칙 - 절대 축약·창작 금지]\n"
+        "1. `polished_onsite`: `onsite_memos`의 각 항목(`item_id`)별 간편 메모를 보고서 세부 시트의 '개선요청(지적사항)' 란에 들어갈 정중하고 명확한 개조식 지적 문구로 다듬으십시오.\n"
+        "   - 만약 해당 항목의 `is_recommend` 값이 true이거나 원문이 `[점수 미반영]`으로 시작하면, 다듬은 문장 맨 앞에도 반드시 `[점수 미반영] ` 머리말을 유지하십시오.\n"
+        "2. `overall_opinion`: 전자결재 기안문('심사결과보고서' 표지 하단)의 '종합의견' 란에 들어갈 1~10번 이내 번호 매긴 개조식 요약문을 아래 순서로 작성하십시오.\n"
+        "   - 앞 번호: `best_practices`(우수사례/특기사항) 또는 `interview_memo`에 기재된 업체 운영 특징·우수 관리 사항(ERP/MES 전산 관리, 신규 설비 투자, 원료사 변경 테스트 현황 등 입력된 사실이 있을 때만 기재)\n"
+        "   - 중간 번호: `process_ccp_memo` 또는 `interview_memo`에 기재된 주요 공정 설비 현황(여과망 Mesh, 포장기 Capa, CIP 운영 기준 등) 및 핵심 CCP 한계기준(온도·시간·검출감도 등 입력된 사실이 있을 때만 기재)\n"
+        "   - 뒷 번호: `pre_doc_issues`(확정된 사전서류 결함) 및 `onsite_memos`(현장 지적·권고 사항)의 핵심 개선 필요사항을 빠짐없이 번호별로 요약\n"
+        "3. 입력 데이터에 없는 수치(온도, 시간, 농도, 일자, Capa)나 설비명을 절대 추정하거나 창작하지 말고 오직 입력된 팩트만 기재하십시오.\n"
+        "4. 반드시 아래 순수 JSON 형식으로만 반환하십시오:\n"
+        '{"polished_onsite": {"항목ID": "정식 개선요청 문구"}, "overall_opinion": "1. ...\\n2. ...\\n3. ..."}\n\n'
         f"[입력 데이터]\n{json.dumps(input_pack, ensure_ascii=False)}"
     )
     raw_text_model = os.environ.get("GEMINI_MODEL_TEXT", GEMINI_MODEL_TEXT)
@@ -748,6 +803,7 @@ def polish_audit_summary_with_gemini(
     except Exception:
         pass
     return {"overall_opinion": interview_memo, "polished_onsite": {}}
+
 
 
 # ==============================================================================
@@ -804,7 +860,22 @@ def send_system_email(to_emails_csv: str, subject: str, html_body: str) -> Tuple
 
 # ==============================================================================
 # 5. 6대 영역(부자재 5대 영역) 100% 환산 점수 및 종합 등급 자동 계산기
+#    - 해당없음(NA) 선택 시 배점 분모 자동 제외
+#    - 사전 미제출 항목은 CAR 자동 편입 대신 '현장 확인 대상(unsubmitted_pre_items)'으로 분리
+#    - [점수 미반영] 권고 항목은 만점 유지 + CAR 회신 목록 편입 지원
 # ==============================================================================
+def _is_na_marker(val: Any) -> bool:
+    return str(val or "").strip().upper() in ("NA", "N/A", "해당없음", "NA_EXCLUDED")
+
+
+def _safe_num(val: Any, default: float = 0.0) -> float:
+    try:
+        s = str(val or "").strip()
+        return float(s) if s != "" else default
+    except Exception:
+        return default
+
+
 def compute_visit_scorecard(
     sched_rec: Dict[str, str],
     doc_logs: List[Dict[str, str]],
@@ -831,6 +902,10 @@ def compute_visit_scorecard(
     section_details: Dict[str, List[Dict[str, Any]]] = {s["code"]: [] for s in AUDIT_SECTIONS}
     alert_items: List[Dict[str, Any]] = []
     deduction_items: List[Dict[str, Any]] = []
+    unsubmitted_pre_items: List[Dict[str, Any]] = []
+
+    eff_pre_total_cnt = 0
+    eff_pre_submitted_cnt = 0
 
     for sec in AUDIT_SECTIONS:
         scode = sec["code"]
@@ -849,19 +924,49 @@ def compute_visit_scorecard(
         for it in sec_items:
             iid = it["id"]
             w = float(it["weight"])
-            tot_weight += w
 
             if it["stage"] == "PRE_DOC":
                 d_row = doc_by_id.get(iid)
                 if d_row:
                     adm_s = d_row.get("관리자확정점수", "").strip()
+                    st_code = d_row.get("AI판정코드", "").strip()
+                    ded_flag = d_row.get("감점확정여부", "").strip().upper()
+
+                    # 1) 현장 또는 관리자가 '해당없음(N/A)'으로 확정한 경우 -> 배점 분모 및 CAR 완전 제외
+                    if _is_na_marker(adm_s) or _is_na_marker(st_code) or _is_na_marker(ded_flag):
+                        section_details[scode].append({
+                            "item_id": iid,
+                            "section": scode,
+                            "no": it["no"],
+                            "stage": "PRE_DOC",
+                            "title": it["title"],
+                            "guide": it["guide"],
+                            "max": w,
+                            "earned": 0.0,
+                            "is_na": True,
+                            "is_recommend": False,
+                            "is_unsubmitted": False,
+                            "log": d_row,
+                        })
+                        continue
+
+                    eff_pre_total_cnt += 1
+                    eff_pre_submitted_cnt += 1
+                    tot_weight += w
+
                     ai_s = d_row.get("AI점수", "0").strip()
-                    raw_earned = float(adm_s) if adm_s != "" else float(ai_s or 0)
+                    raw_earned = _safe_num(adm_s, _safe_num(ai_s, 0.0)) if adm_s != "" else _safe_num(ai_s, 0.0)
                     earned = max(0.0, min(w, raw_earned))
-                    st_code = d_row.get("AI판정코드", "")
-                    badge = d_row.get("AI알람배지", "미제출")
-                    note = d_row.get("관리자확정지적문구", "").strip() or d_row.get("보고서지적문구", "").strip()
-                    if st_code in ("ALERT_EXPIRED", "ALERT_MISMATCH", "WARN_PARTIAL") or earned < w:
+                    badge = d_row.get("AI알람배지", "확인필요")
+                    raw_note = d_row.get("관리자확정지적문구", "").strip() or d_row.get("보고서지적문구", "").strip()
+                    is_recommend = (ded_flag == "RECOMMEND") or raw_note.startswith("[점수 미반영]")
+
+                    if is_recommend and raw_note and not raw_note.startswith("[점수 미반영]"):
+                        note = f"[점수 미반영] {raw_note}"
+                    else:
+                        note = raw_note
+
+                    if (st_code in ("ALERT_EXPIRED", "ALERT_MISMATCH", "WARN_PARTIAL") and adm_s == "") or earned < w:
                         alert_items.append({
                             "item_id": iid,
                             "section": scode,
@@ -869,11 +974,14 @@ def compute_visit_scorecard(
                             "badge": badge,
                             "earned": earned,
                             "max": w,
-                            "reason": d_row.get("AI판독사유", ""),
+                            "reason": note or d_row.get("AI판독사유", ""),
                             "first_defect": d_row.get("1차결함이력", ""),
                             "deduction_note": note,
                         })
-                    if earned < w or note:
+
+                    # 실제 감점(earned < w)이거나 [점수 미반영 권고]일 때만 개선대책(CAR) 편입
+                    if earned < w or is_recommend:
+                        p_fids = [x.strip() for x in (d_row.get("드라이브파일ID") or "").split(",") if x.strip()]
                         deduction_items.append({
                             "section": scode,
                             "stage": "PRE_DOC",
@@ -881,33 +989,101 @@ def compute_visit_scorecard(
                             "title": it["title"],
                             "earned": earned,
                             "max": w,
-                            "note": note or d_row.get("AI판독사유", "서류 미비"),
-                            "photo_ids": [d_row["드라이브파일ID"]] if d_row.get("드라이브파일ID") else [],
+                            "is_recommend": is_recommend and earned >= w,
+                            "note": note or d_row.get("AI판독사유", f"{it['title']} 서류 보완 필요"),
+                            "photo_ids": p_fids,
                             "car_action": d_row.get("개선조치내용", ""),
                             "car_date": d_row.get("개선완료일", ""),
                             "car_photo_url": d_row.get("개선사진URL", ""),
                         })
-                else:
-                    earned = 0.0
-                    note = f"{it['title']} 사전 증빙서류 미제출"
-                    alert_items.append({
-                        "item_id": iid, "section": scode, "title": it["title"],
-                        "badge": "미제출", "earned": 0, "max": w, "reason": "미제출 상태", "first_defect": "", "deduction_note": note,
+
+                    earned_weight += earned
+                    section_details[scode].append({
+                        "item_id": iid,
+                        "section": scode,
+                        "no": it["no"],
+                        "stage": "PRE_DOC",
+                        "title": it["title"],
+                        "guide": it["guide"],
+                        "max": w,
+                        "earned": earned,
+                        "is_na": False,
+                        "is_recommend": is_recommend,
+                        "is_unsubmitted": False,
+                        "log": d_row,
                     })
 
-                earned_weight += earned
-                section_details[scode].append({
-                    "item_id": iid, "no": it["no"], "stage": "PRE_DOC", "title": it["title"],
-                    "guide": it["guide"], "max": w, "earned": earned, "log": d_row or {},
-                })
+                else:
+                    # 2) 사전 미제출 상태 -> 아직 현장 확인 전이므로 CAR에는 넣지 않고 현장 확인 목록으로 전달
+                    eff_pre_total_cnt += 1
+                    tot_weight += w
+                    earned = 0.0
+                    wait_note = f"{it['title']} 사전 미제출 (현장 방문 시 해당 여부 확인 또는 서류 촬영)"
+                    alert_items.append({
+                        "item_id": iid,
+                        "section": scode,
+                        "title": it["title"],
+                        "badge": "미제출(현장확인)",
+                        "earned": 0.0,
+                        "max": w,
+                        "reason": "사전 미제출 — 현장 확인 대기",
+                        "first_defect": "",
+                        "deduction_note": wait_note,
+                    })
+                    unsubmitted_item_pack = {
+                        "item_id": iid,
+                        "section": scode,
+                        "no": it["no"],
+                        "stage": "PRE_DOC",
+                        "title": it["title"],
+                        "guide": it["guide"],
+                        "max": w,
+                        "earned": 0.0,
+                        "is_na": False,
+                        "is_recommend": False,
+                        "is_unsubmitted": True,
+                        "log": {},
+                    }
+                    unsubmitted_pre_items.append(unsubmitted_item_pack)
+                    section_details[scode].append(unsubmitted_item_pack)
 
             else:
                 s_row = site_by_id.get(iid)
-                if s_row and s_row.get("현장득점", "") != "":
-                    earned = max(0.0, min(w, float(s_row["현장득점"])))
-                    note = s_row.get("보고서정식지적문구", "").strip() or s_row.get("현장간편메모", "").strip()
+                raw_site_sc = s_row.get("현장득점", "").strip() if s_row else ""
+
+                if s_row and _is_na_marker(raw_site_sc):
+                    section_details[scode].append({
+                        "item_id": iid,
+                        "section": scode,
+                        "no": it["no"],
+                        "stage": "ON_SITE",
+                        "title": it["title"],
+                        "guide": it["guide"],
+                        "max": w,
+                        "earned": 0.0,
+                        "is_na": True,
+                        "is_recommend": False,
+                        "is_unsubmitted": False,
+                        "log": s_row,
+                    })
+                    continue
+
+                tot_weight += w
+                is_recommend = False
+                if s_row and raw_site_sc != "":
+                    earned = max(0.0, min(w, _safe_num(raw_site_sc, w)))
+                    raw_note = s_row.get("보고서정식지적문구", "").strip() or s_row.get("현장간편메모", "").strip()
+                    is_recommend = raw_note.startswith("[점수 미반영]") or (
+                        s_row.get("현장간편메모", "").strip().startswith("[점수 미반영]")
+                    )
+                    if is_recommend and raw_note and not raw_note.startswith("[점수 미반영]"):
+                        note = f"[점수 미반영] {raw_note}"
+                    else:
+                        note = raw_note
                     p_ids = [x.strip() for x in (s_row.get("근거사진파일ID목록") or "").split(",") if x.strip()]
-                    if earned < w or note:
+
+                    # 현장 항목도 실제 감점(earned < w)이거나 [점수 미반영 권고]일 때만 CAR 편입 (단순 양호 메모는 CAR 제외)
+                    if earned < w or (is_recommend and note):
                         deduction_items.append({
                             "section": scode,
                             "stage": "ON_SITE",
@@ -915,7 +1091,8 @@ def compute_visit_scorecard(
                             "title": it["title"],
                             "earned": earned,
                             "max": w,
-                            "note": note,
+                            "is_recommend": is_recommend and earned >= w,
+                            "note": note or f"{it['title']} 현장 관리 미흡",
                             "photo_ids": p_ids,
                             "car_action": s_row.get("개선조치내용", ""),
                             "car_date": s_row.get("개선완료일", ""),
@@ -923,10 +1100,21 @@ def compute_visit_scorecard(
                         })
                 else:
                     earned = w
+
                 earned_weight += earned
                 section_details[scode].append({
-                    "item_id": iid, "no": it["no"], "stage": "ON_SITE", "title": it["title"],
-                    "guide": it["guide"], "max": w, "earned": earned, "log": s_row or {},
+                    "item_id": iid,
+                    "section": scode,
+                    "no": it["no"],
+                    "stage": "ON_SITE",
+                    "title": it["title"],
+                    "guide": it["guide"],
+                    "max": w,
+                    "earned": earned,
+                    "is_na": False,
+                    "is_recommend": is_recommend,
+                    "is_unsubmitted": False,
+                    "log": s_row or {},
                 })
 
         section_scores[scode] = round((earned_weight / tot_weight) * 100.0, 1) if tot_weight > 0 else None
@@ -935,31 +1123,35 @@ def compute_visit_scorecard(
     avg_pct = round(sum(valid_pcts) / len(valid_pcts), 1) if valid_pcts else 0.0
     auto_fail = str(sched_rec.get("자동부적합여부", "N")).upper() == "Y"
     grade = evaluate_audit_grade(avg_pct, auto_fail=auto_fail)
-
-    pre_items = [it for it in active_items if it["stage"] == "PRE_DOC"]
-    submitted_pre_cnt = sum(1 for it in pre_items if it["id"] in doc_by_id)
+    car_replied_cnt = sum(1 for d in deduction_items if str(d.get("car_action") or "").strip() != "")
 
     return {
         "section_scores": section_scores,
         "avg_pct": avg_pct,
         "grade": grade,
         "auto_fail": auto_fail,
-        "pre_total_cnt": len(pre_items),
-        "pre_submitted_cnt": submitted_pre_cnt,
+        "pre_total_cnt": eff_pre_total_cnt,
+        "pre_submitted_cnt": eff_pre_submitted_cnt,
+        "unsubmitted_pre_cnt": len(unsubmitted_pre_items),
+        "unsubmitted_pre_items": unsubmitted_pre_items,
         "alert_cnt": len(alert_items),
         "alerts": alert_items,
         "deductions": deduction_items,
+        "car_replied_cnt": car_replied_cnt,
         "section_details": section_details,
         "active_items": active_items,
     }
 
 
 # ==============================================================================
-# 6. 기존 양식 100% 호환 7시트 엑셀(.xlsx) 보고서 자동 생성기 (근거사진 셀 삽입)
+# 6. 기존 양식 100% 호환 7시트 엑셀(.xlsx) 보고서 자동 생성기
+#    - report_mode="audit": 초기 결재용 [협력업체 방문 점검 보고서]
+#    - report_mode="car"  : 사후 회신 완료용 [협력업체 방문 점검 개선대책 보고서]
 # ==============================================================================
 def build_visit_report_xlsx_bytes(
     sched_rec: Dict[str, str],
     scorecard: Dict[str, Any],
+    report_mode: str = "audit",
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws_cover = wb.active
@@ -971,11 +1163,14 @@ def build_visit_report_xlsx_bytes(
     fill_hdr = PatternFill("solid", fgColor="D9E1F2")
     fill_sub = PatternFill("solid", fgColor="F1F5F9")
     fill_warn = PatternFill("solid", fgColor="FEF2F2")
+    fill_rec = PatternFill("solid", fgColor="FFFBEB")
+    fill_na = PatternFill("solid", fgColor="F8FAFC")
 
     font_title = Font(name="맑은 고딕", size=18, bold=True, color="002659")
     font_sec = Font(name="맑은 고딕", size=11, bold=True, color="0F172A")
     font_lbl = Font(name="맑은 고딕", size=10, bold=True, color="1E293B")
     font_val = Font(name="맑은 고딕", size=10, bold=False, color="0F172A")
+    font_na = Font(name="맑은 고딕", size=9, bold=False, color="64748B")
     font_score = Font(name="맑은 고딕", size=11, bold=True, color="003378")
 
     try:
@@ -984,7 +1179,7 @@ def build_visit_report_xlsx_bytes(
         profile = {}
 
     ws_cover.merge_cells("A1:D1")
-    ws_cover["A1"] = "협력업체 방문 점검 보고서"
+    ws_cover["A1"] = "협력업체 방문 점검 개선대책 보고서" if report_mode == "car" else "협력업체 방문 점검 보고서"
     ws_cover["A1"].font = font_title
     ws_cover["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws_cover.row_dimensions[1].height = 36
@@ -1069,14 +1264,15 @@ def build_visit_report_xlsx_bytes(
 
     info_rows = [
         ("영업현황", profile.get("annual_sales", "-"), "공급 제품", profile.get("supplied_items", "-")),
-        ("납품유형", profile.get("biz_category", "-"), "제품 유형", profile.get("product_type", "-")),
+        ("OEM(ODM)", profile.get("biz_category", "-"), "제품 유형", profile.get("product_type", "-")),
         ("종업원수", profile.get("employee_count", "-"), "주요 거래처", profile.get("major_clients", "-")),
         ("담당자명", profile.get("manager_name", "-"), "이메일", profile.get("manager_email", sched_rec.get("담당자이메일", "-"))),
         ("직책/부서", profile.get("manager_dept", "-"), "연락처(HP)", profile.get("manager_phone", "-")),
         ("대외인증", profile.get("certifications", "-"), "사용 용수", profile.get("water_source", "-")),
+        ("우수사례/특기", profile.get("best_practices", "-"), "주요 설비/CCP", profile.get("process_ccp_memo", "-")),
     ]
     for idx, (l1, v1, l2, v2) in enumerate(info_rows, start=17):
-        ws_cover.row_dimensions[idx].height = 22
+        ws_cover.row_dimensions[idx].height = 24 if idx == 23 else 22
         ws_cover[f"A{idx}"], ws_cover[f"B{idx}"], ws_cover[f"C{idx}"], ws_cover[f"D{idx}"] = l1, v1, l2, v2
         _style_range(ws_cover, f"A{idx}:D{idx}", font=font_val, align=Alignment(horizontal="center", vertical="center", wrap_text=True))
         ws_cover[f"A{idx}"].fill = fill_sub
@@ -1084,19 +1280,19 @@ def build_visit_report_xlsx_bytes(
         ws_cover[f"A{idx}"].font = font_lbl
         ws_cover[f"C{idx}"].font = font_lbl
 
-    ws_cover.merge_cells("A24:D24")
-    ws_cover["A24"] = "종합의견"
-    _style_range(ws_cover, "A24:D24", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
-    ws_cover.row_dimensions[24].height = 24
-
     ws_cover.merge_cells("A25:D25")
+    ws_cover["A25"] = "종합의견"
+    _style_range(ws_cover, "A25:D25", fill=fill_hdr, font=font_sec, align=Alignment(horizontal="center", vertical="center"))
+    ws_cover.row_dimensions[25].height = 24
+
+    ws_cover.merge_cells("A26:D26")
     opinion_txt = sched_rec.get("종합의견", "").strip()
     if not opinion_txt:
         auto_lines = [f"{i}. [{d['title']}] {d['note']}" for i, d in enumerate(scorecard["deductions"], start=1)]
         opinion_txt = "\n".join(auto_lines) if auto_lines else "1. 사전 제출 서류 및 현장 위생·공정 관리 상태 전반적으로 양호함."
-    ws_cover["A25"] = opinion_txt
-    _style_range(ws_cover, "A25:D25", font=font_val, align=Alignment(horizontal="left", vertical="top", wrap_text=True))
-    ws_cover.row_dimensions[25].height = max(110, 20 * (opinion_txt.count("\n") + 2))
+    ws_cover["A26"] = opinion_txt
+    _style_range(ws_cover, "A26:D26", font=font_val, align=Alignment(horizontal="left", vertical="top", wrap_text=True))
+    ws_cover.row_dimensions[26].height = max(115, 20 * (opinion_txt.count("\n") + 2))
 
     ws_cover.column_dimensions["A"].width = 18
     ws_cover.column_dimensions["B"].width = 34
@@ -1114,7 +1310,7 @@ def build_visit_report_xlsx_bytes(
         ws_s.row_dimensions[1].height = 26
         _style_range(ws_s, "A1:J1", fill=fill_hdr, font=font_lbl, align=Alignment(horizontal="center", vertical="center"))
 
-        col_widths = [7, 11, 26, 38, 8, 8, 36, 26, 34, 26]
+        col_widths = [7, 11, 26, 38, 8, 9, 36, 26, 34, 26]
         for ci, w_val in enumerate(col_widths, start=1):
             ws_s.column_dimensions[get_column_letter(ci)].width = w_val
 
@@ -1123,16 +1319,55 @@ def build_visit_report_xlsx_bytes(
 
         for r_idx, it in enumerate(sec_items, start=2):
             log_d = it["log"]
-            tot_max += it["max"]
-            tot_earn += it["earned"]
             is_pre = it["stage"] == "PRE_DOC"
 
+            if it.get("is_na"):
+                na_memo = log_d.get("관리자확정지적문구") or log_d.get("현장간편메모") or "해당없음 (평가 모수 제외)"
+                ws_s.append([
+                    it["no"],
+                    "사전서류" if is_pre else "현장점검",
+                    it["title"],
+                    it["guide"],
+                    "-",
+                    "해당없음",
+                    na_memo,
+                    "-",
+                    "-",
+                    "",
+                ])
+                ws_s.row_dimensions[r_idx].height = 34
+                _style_range(ws_s, f"A{r_idx}:J{r_idx}", fill=fill_na, font=font_na, align=Alignment(horizontal="left", vertical="center", wrap_text=True))
+                for center_col in ("A", "B", "E", "F", "H", "I"):
+                    ws_s[f"{center_col}{r_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+                continue
+
+            tot_max += it["max"]
+            tot_earn += it["earned"]
+
             if is_pre:
-                req_note = log_d.get("관리자확정지적문구") or log_d.get("보고서지적문구") or ("" if it["earned"] >= it["max"] else log_d.get("AI판독사유", ""))
-                photo_fids = []
+                if it.get("is_unsubmitted"):
+                    req_note = "사전 미제출 (현장 확인 대기)"
+                    photo_fids = []
+                else:
+                    req_note = (
+                        log_d.get("관리자확정지적문구")
+                        or log_d.get("보고서지적문구")
+                        or ("" if it["earned"] >= it["max"] else log_d.get("AI판독사유", ""))
+                    )
+                    if it.get("is_recommend") and req_note and not req_note.startswith("[점수 미반영]"):
+                        req_note = f"[점수 미반영] {req_note}"
+                    if log_d.get("제출회차") == "현장확인" and log_d.get("드라이브파일ID"):
+                        photo_fids = [x.strip() for x in log_d["드라이브파일ID"].split(",") if x.strip()]
+                    else:
+                        photo_fids = []
             else:
                 req_note = log_d.get("보고서정식지적문구") or log_d.get("현장간편메모") or ""
+                if it.get("is_recommend") and req_note and not req_note.startswith("[점수 미반영]"):
+                    req_note = f"[점수 미반영] {req_note}"
                 photo_fids = [x.strip() for x in (log_d.get("근거사진파일ID목록") or "").split(",") if x.strip()]
+                # 단순 양호 메모(만점 & 권고 아님)는 개선요청 칸에 적지 않음
+                if it["earned"] >= it["max"] and not it.get("is_recommend"):
+                    req_note = ""
 
             car_act = log_d.get("개선조치내용", "")
             car_dt = log_d.get("개선완료일", "")
@@ -1183,8 +1418,9 @@ def build_visit_report_xlsx_bytes(
                     except Exception:
                         pass
 
+            row_fill = fill_warn if (it["earned"] < it["max"] and not it.get("is_unsubmitted")) else (fill_rec if it.get("is_recommend") else None)
             ws_s.row_dimensions[r_idx].height = 128 if has_embedded_img else max(38, 16 * (max(req_note.count("\n"), it["guide"].count("\n")) + 2))
-            _style_range(ws_s, f"A{r_idx}:J{r_idx}", fill=(fill_warn if it["earned"] < it["max"] else None), font=font_val, align=Alignment(horizontal="left", vertical="center", wrap_text=True))
+            _style_range(ws_s, f"A{r_idx}:J{r_idx}", fill=row_fill, font=font_val, align=Alignment(horizontal="left", vertical="center", wrap_text=True))
             for center_col in ("A", "B", "E", "F"):
                 ws_s[f"{center_col}{r_idx}"].alignment = Alignment(horizontal="center", vertical="center")
 
@@ -1197,6 +1433,7 @@ def build_visit_report_xlsx_bytes(
     out_stream = io.BytesIO()
     wb.save(out_stream)
     return out_stream.getvalue()
+
 
 
 # ==============================================================================
@@ -1262,14 +1499,19 @@ class PartnerDocUploadPayload(BaseModel):
 class AdminDocOverridePayload(BaseModel):
     visit_id: str
     item_id: str
-    override_score: float
+    override_score: float = 0.0
     override_note: str = ""
+    is_na: bool = False
+    is_recommend: bool = False
 
 
 class OnsiteSavePayload(BaseModel):
     visit_id: str
     items: List[Dict[str, Any]]
+    pre_doc_items: List[Dict[str, Any]] = []
     auto_fail: bool = False
+    best_practices: Optional[str] = None
+    process_ccp_memo: Optional[str] = None
     interview_memo: str = ""
     run_ai_polish: bool = True
 
@@ -1982,7 +2224,11 @@ def api_partner_submit_car(body: PartnerCarSubmitPayload):
     with _SHEET_WRITE_LOCK:
         sh = open_visit_spreadsheet()
         tabs = ensure_all_tabs_initialized(sh)
-        sched_list = rows_to_records(api_call_with_retry(tabs["sched"].get_all_values))
+        custom_master = load_custom_master_checklist(sh, force=False)
+        item_meta = next((it for it in custom_master if it["id"] == body.item_id), None)
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
         target = next((r for r in sched_list if r.get("접속토큰") == body.token.strip()), None)
         if not target:
             raise HTTPException(status_code=404, detail="유효하지 않은 토큰입니다.")
@@ -1999,9 +2245,13 @@ def api_partner_submit_car(body: PartnerCarSubmitPayload):
             )
             car_fid, car_url = up_c["file_id"], up_c["direct_url"]
 
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        raw_d = api_call_with_retry(tabs["docs"].get_all_values)
+        d_list = rows_to_records(raw_d)
+        raw_s = api_call_with_retry(tabs["site"].get_all_values)
+        s_list = rows_to_records(raw_s)
+
         if body.stage == "PRE_DOC":
-            raw_d = api_call_with_retry(tabs["docs"].get_all_values)
-            d_list = rows_to_records(raw_d)
             row = next((r for r in d_list if r.get("방문ID") == target["방문ID"] and r.get("항목ID") == body.item_id), None)
             if row:
                 row["개선조치내용"] = body.car_action.strip()
@@ -2009,10 +2259,39 @@ def api_partner_submit_car(body: PartnerCarSubmitPayload):
                 if car_fid:
                     row["개선사진파일ID"] = car_fid
                     row["개선사진URL"] = car_url
-                save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
+            else:
+                title_s = item_meta["title"] if item_meta else body.item_id
+                d_list.append({
+                    "로그키": f"{target['방문ID']}|{body.item_id}",
+                    "방문ID": target["방문ID"],
+                    "업체명": target["업체명"],
+                    "영역코드": item_meta["section"] if item_meta else "SEC1",
+                    "항목ID": body.item_id,
+                    "항목명": title_s,
+                    "배점": str(item_meta["weight"] if item_meta else 10),
+                    "제출회차": "현장확인",
+                    "파일명": "현장미구비(CAR회신)",
+                    "드라이브파일ID": "",
+                    "드라이브뷰어URL": "",
+                    "이미지직접URL": "",
+                    "AI판정코드": "ALERT_MISMATCH",
+                    "AI알람배지": "현장미구비",
+                    "AI점수": "0",
+                    "문서확인일자": "-",
+                    "AI판독사유": "현장 확인 결과 미구비",
+                    "보고서지적문구": f"{title_s} 증빙자료 미구비 — 보완 제출 필요",
+                    "1차결함이력": "[현장미구비]",
+                    "관리자확정점수": "0",
+                    "관리자확정지적문구": "",
+                    "감점확정여부": "Y",
+                    "개선조치내용": body.car_action.strip(),
+                    "개선완료일": body.car_date.strip(),
+                    "개선사진파일ID": car_fid,
+                    "개선사진URL": car_url,
+                    "업로드일시": now_s,
+                })
+            save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
         else:
-            raw_s = api_call_with_retry(tabs["site"].get_all_values)
-            s_list = rows_to_records(raw_s)
             row = next((r for r in s_list if r.get("방문ID") == target["방문ID"] and r.get("항목ID") == body.item_id), None)
             if row:
                 row["개선조치내용"] = body.car_action.strip()
@@ -2020,33 +2299,139 @@ def api_partner_submit_car(body: PartnerCarSubmitPayload):
                 if car_fid:
                     row["개선사진파일ID"] = car_fid
                     row["개선사진URL"] = car_url
-                save_records_to_ws(tabs["site"], ONSITE_COLS, s_list, prev_row_cnt=len(raw_s))
+            else:
+                title_s = item_meta["title"] if item_meta else body.item_id
+                s_list.append({
+                    "현장키": f"{target['방문ID']}|{body.item_id}",
+                    "방문ID": target["방문ID"],
+                    "업체명": target["업체명"],
+                    "영역코드": item_meta["section"] if item_meta else "SEC3",
+                    "항목ID": body.item_id,
+                    "항목명": title_s,
+                    "배점": str(item_meta["weight"] if item_meta else 10),
+                    "현장득점": "0",
+                    "현장간편메모": "",
+                    "보고서정식지적문구": f"{title_s} 개선 필요",
+                    "근거사진파일ID목록": "",
+                    "근거사진URL목록": "",
+                    "개선조치내용": body.car_action.strip(),
+                    "개선완료일": body.car_date.strip(),
+                    "개선사진파일ID": car_fid,
+                    "개선사진URL": car_url,
+                    "점검일시": now_s,
+                })
+            save_records_to_ws(tabs["site"], ONSITE_COLS, s_list, prev_row_cnt=len(raw_s))
+
+        sc_after = compute_visit_scorecard(target, d_list, s_list, custom_master)
+        tot_deds = len(sc_after["deductions"])
+        rep_deds = sc_after["car_replied_cnt"]
+        if tot_deds > 0:
+            target["진행상태"] = "개선조치회신완료" if rep_deds >= tot_deds else f"개선대책회신중({rep_deds}/{tot_deds})"
+            target["수정일시"] = now_s
+            save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
 
     return {"ok": True, "message": "개선조치 내역 및 사진이 저장되었습니다.", "car_photo_url": car_url}
 
 
 # ==============================================================================
-# 10. 심사원 관제: 사전서류 점수 확정 + 현장 사진·인터뷰 마감 + 엑셀 보고서 다운로드
+# 10. 심사원 관제: 사전서류 점수·N/A 확정 + 현장 미제출 통합 마감 + 엑셀 보고서 2종 다운로드
 # ==============================================================================
 @app.post("/api/admin/doc/override")
 def api_admin_override_doc(body: AdminDocOverridePayload, _adm: bool = Depends(verify_admin_pw)):
     with _SHEET_WRITE_LOCK:
         sh = open_visit_spreadsheet()
         tabs = ensure_all_tabs_initialized(sh)
+        custom_master = load_custom_master_checklist(sh, force=False)
+        item_meta = next((it for it in custom_master if it["id"] == body.item_id), None)
+        if not item_meta:
+            raise HTTPException(status_code=404, detail="점검 항목 정보를 찾을 수 없습니다.")
+
+        raw_sched = api_call_with_retry(tabs["sched"].get_all_values)
+        sched_list = rows_to_records(raw_sched)
+        target = next((r for r in sched_list if r.get("방문ID") == body.visit_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
+
         raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
         doc_list = rows_to_records(raw_docs)
+        site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
 
         key = f"{body.visit_id}|{body.item_id}"
         row = next((r for r in doc_list if r.get("로그키") == key), None)
-        if not row:
-            raise HTTPException(status_code=404, detail="제출된 서류 로그가 없습니다.")
+        now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        max_w = float(item_meta.get("weight", 10))
+        note_clean = body.override_note.strip()
 
-        row["관리자확정점수"] = str(body.override_score)
-        row["관리자확정지적문구"] = body.override_note.strip()
-        row["감점확정여부"] = "Y" if float(body.override_score) < float(row.get("배점", 10) or 10) else "N"
+        if body.is_na:
+            adm_sc_str = "NA"
+            ded_flag = "NA"
+            badge_str = "해당없음"
+            code_str = "NA"
+            if not note_clean:
+                note_clean = "해당없음 (평가 모수 제외)"
+        elif body.is_recommend:
+            adm_sc_str = str(int(max_w))
+            ded_flag = "RECOMMEND"
+            badge_str = "점수미반영권고"
+            code_str = "WARN_PARTIAL"
+            if note_clean and not note_clean.startswith("[점수 미반영]"):
+                note_clean = f"[점수 미반영] {note_clean}"
+            elif not note_clean:
+                note_clean = f"[점수 미반영] {item_meta['title']} 관련 보완 권고"
+        else:
+            adm_sc_str = str(body.override_score)
+            is_ded = float(body.override_score) < max_w
+            ded_flag = "Y" if is_ded else "N"
+            badge_str = "관리자감점확정" if is_ded else "적합확정"
+            code_str = "WARN_PARTIAL" if is_ded else "PASS"
+
+        if row:
+            row["관리자확정점수"] = adm_sc_str
+            row["관리자확정지적문구"] = note_clean
+            row["감점확정여부"] = ded_flag
+            if body.is_na:
+                row["AI알람배지"] = "해당없음"
+        else:
+            doc_list.append({
+                "로그키": key,
+                "방문ID": body.visit_id,
+                "업체명": target["업체명"],
+                "영역코드": item_meta["section"],
+                "항목ID": body.item_id,
+                "항목명": item_meta["title"],
+                "배점": str(int(max_w)),
+                "제출회차": "관리자확정",
+                "파일명": "해당없음(모수제외)" if body.is_na else "사전미제출(관리자판정)",
+                "드라이브파일ID": "",
+                "드라이브뷰어URL": "",
+                "이미지직접URL": "",
+                "AI판정코드": code_str,
+                "AI알람배지": badge_str,
+                "AI점수": "0" if (body.is_na or float(body.override_score) == 0) else adm_sc_str,
+                "문서확인일자": "-",
+                "AI판독사유": note_clean,
+                "보고서지적문구": "" if body.is_na else note_clean,
+                "1차결함이력": "",
+                "관리자확정점수": adm_sc_str,
+                "관리자확정지적문구": note_clean,
+                "감점확정여부": ded_flag,
+                "개선조치내용": "",
+                "개선완료일": "",
+                "개선사진파일ID": "",
+                "개선사진URL": "",
+                "업로드일시": now_s,
+            })
+
         save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
 
-    return {"ok": True, "message": "사전서류 확정 점수 및 보고서 지적문구가 반영되었습니다."}
+        sc = compute_visit_scorecard(target, doc_list, site_rows, custom_master)
+        target["사전알람건수"] = str(sc["alert_cnt"])
+        target["종합점수_퍼센트"] = str(sc["avg_pct"])
+        target["최종등급"] = sc["grade"]
+        target["수정일시"] = now_s
+        save_records_to_ws(tabs["sched"], SCHEDULE_COLS, sched_list, prev_row_cnt=len(raw_sched))
+
+    return {"ok": True, "message": "사전서류 판정(점수·해당없음·지적문구)이 반영되었습니다."}
 
 
 @app.post("/api/admin/onsite/save")
@@ -2064,13 +2449,116 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
             raise HTTPException(status_code=404, detail="방문일정을 찾을 수 없습니다.")
 
         folder_id = target.get("드라이브폴더ID", "").strip() or ensure_partner_visit_drive_folder(target["방문예정일"], target["업체명"])
+        if not target.get("드라이브폴더ID", "").strip() and folder_id:
+            target["드라이브폴더ID"] = folder_id
+
         raw_site = api_call_with_retry(tabs["site"].get_all_values)
         site_list = rows_to_records(raw_site)
-        doc_rows = rows_to_records(api_call_with_retry(tabs["docs"].get_all_values))
+        raw_docs = api_call_with_retry(tabs["docs"].get_all_values)
+        doc_list = rows_to_records(raw_docs)
 
         now_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
-        onsite_for_ai = []
+        onsite_for_ai: List[Dict[str, Any]] = []
+        docs_modified = False
 
+        # 1) 사전 미제출(또는 현장 재확인) 서류 항목의 현장 분기 처리
+        for p_entry in body.pre_doc_items or []:
+            piid = str(p_entry.get("item_id") or "").strip()
+            pmeta = item_by_id.get(piid)
+            if not pmeta or pmeta.get("stage") != "PRE_DOC":
+                continue
+
+            resolution = str(p_entry.get("resolution") or "KEEP").strip().upper()
+            pmemo = str(p_entry.get("memo") or "").strip()
+            p_new_photos = p_entry.get("new_photos") or []
+
+            # 사진을 현장에서 촬영했고 상태가 KEEP이면 자동으로 현장확인 적합(PASS)으로 승격
+            if resolution == "KEEP" and p_new_photos:
+                resolution = "PASS"
+            if resolution == "KEEP":
+                continue
+
+            docs_modified = True
+            dkey = f"{body.visit_id}|{piid}"
+            d_exist = next((r for r in doc_list if r.get("로그키") == dkey), None)
+
+            pfids = [x for x in (d_exist.get("드라이브파일ID", "").split(",") if d_exist else []) if x]
+            pviews = [x for x in ([d_exist.get("드라이브뷰어URL", "")] if d_exist else []) if x]
+            purls = [x for x in (d_exist.get("이미지직접URL", "").split(",") if d_exist else []) if x]
+
+            for idx_p, p_obj in enumerate(p_new_photos, start=1):
+                b64_s = str(p_obj.get("base64_data") or "")
+                if not b64_s:
+                    continue
+                clean_b64 = b64_s.split(",", 1)[1] if "," in b64_s[:80] else b64_s
+                up_p = upload_bytes_to_drive(
+                    base64.b64decode(clean_b64),
+                    p_obj.get("mime_type") or "image/jpeg",
+                    f"[현장서류확인_{piid}_{idx_p}]_{p_obj.get('file_name') or 'doc_site.jpg'}",
+                    folder_id,
+                )
+                pfids.append(up_p["file_id"])
+                pviews.append(up_p["view_url"])
+                purls.append(up_p["direct_url"])
+
+            w_int = int(pmeta["weight"])
+            half_int = int(round(w_int * 0.5))
+
+            if resolution == "NA":
+                adm_sc, ded_fg, st_cd, bdg = "NA", "NA", "NA", "해당없음"
+                final_pnote = pmemo or "현장 확인 결과 해당없음 (평가 모수 제외)"
+            elif resolution == "PASS":
+                adm_sc, ded_fg, st_cd, bdg = str(w_int), "N", "PASS", "현장확인적합"
+                final_pnote = ""
+            elif resolution == "RECOMMEND":
+                adm_sc, ded_fg, st_cd, bdg = str(w_int), "RECOMMEND", "WARN_PARTIAL", "점수미반영권고"
+                raw_rn = pmemo or f"{pmeta['title']} 관련 보완 권고"
+                final_pnote = raw_rn if raw_rn.startswith("[점수 미반영]") else f"[점수 미반영] {raw_rn}"
+                onsite_for_ai.append({"item_id": piid, "title": pmeta["title"], "memo": final_pnote, "is_recommend": True})
+            elif resolution == "PARTIAL":
+                adm_sc, ded_fg, st_cd, bdg = str(half_int), "Y", "WARN_PARTIAL", "현장일부미흡"
+                final_pnote = pmemo or f"{pmeta['title']} 현장 확인 결과 일부 미흡 — 보완 필요"
+                onsite_for_ai.append({"item_id": piid, "title": pmeta["title"], "memo": final_pnote, "is_recommend": False})
+            else:  # FAIL (실제 미구비·부적합 -> 0점 및 CAR 편입)
+                adm_sc, ded_fg, st_cd, bdg = "0", "Y", "ALERT_MISMATCH", "현장미구비(부적합)"
+                final_pnote = pmemo or f"{pmeta['title']} 현장 미구비 확인 — 증빙자료 구비 및 제출 필요"
+                onsite_for_ai.append({"item_id": piid, "title": pmeta["title"], "memo": final_pnote, "is_recommend": False})
+
+            doc_payload = {
+                "로그키": dkey,
+                "방문ID": body.visit_id,
+                "업체명": target["업체명"],
+                "영역코드": pmeta["section"],
+                "항목ID": piid,
+                "항목명": pmeta["title"],
+                "배점": str(w_int),
+                "제출회차": "현장확인",
+                "파일명": "현장촬영확인" if pfids else ("해당없음(모수제외)" if resolution == "NA" else "현장인터뷰확인"),
+                "드라이브파일ID": ",".join(pfids),
+                "드라이브뷰어URL": pviews[0] if pviews else "",
+                "이미지직접URL": ",".join(purls),
+                "AI판정코드": st_cd,
+                "AI알람배지": bdg,
+                "AI점수": "0" if adm_sc == "NA" else adm_sc,
+                "문서확인일자": now_kst().strftime("%Y-%m-%d"),
+                "AI판독사유": final_pnote or "현장 실물 확인 적합",
+                "보고서지적문구": "" if resolution in ("NA", "PASS") else final_pnote,
+                "1차결함이력": d_exist.get("1차결함이력", "") if d_exist else "[사전미제출→현장확인]",
+                "관리자확정점수": adm_sc,
+                "관리자확정지적문구": final_pnote,
+                "감점확정여부": ded_fg,
+                "개선조치내용": d_exist.get("개선조치내용", "") if d_exist else "",
+                "개선완료일": d_exist.get("개선완료일", "") if d_exist else "",
+                "개선사진파일ID": d_exist.get("개선사진파일ID", "") if d_exist else "",
+                "개선사진URL": d_exist.get("개선사진URL", "") if d_exist else "",
+                "업로드일시": now_s,
+            }
+            if d_exist:
+                d_exist.update(doc_payload)
+            else:
+                doc_list.append(doc_payload)
+
+        # 2) 현장점검(ON_SITE) 항목 처리 (적합 / 점수미반영권고 / 일부미흡 / 부적합 / 해당없음)
         for entry in body.items:
             iid = str(entry.get("item_id") or "").strip()
             meta = item_by_id.get(iid)
@@ -2099,10 +2587,29 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
 
             memo_raw = str(entry.get("memo") or "").strip()
             formal_raw = str(entry.get("formal_note") or "").strip()
-            earned_v = float(entry.get("earned_score", meta["weight"]))
+            is_na_item = bool(entry.get("is_na")) or str(entry.get("earned_score", "")).strip().upper() == "NA"
+            is_rec_item = bool(entry.get("is_recommend")) or memo_raw.startswith("[점수 미반영]")
 
-            if memo_raw or earned_v < float(meta["weight"]):
-                onsite_for_ai.append({"item_id": iid, "title": meta["title"], "memo": memo_raw or formal_raw})
+            if is_na_item:
+                score_str = "NA"
+                saved_memo = memo_raw or "해당없음 (평가 모수 제외)"
+                saved_formal = ""
+            else:
+                earned_v = float(meta["weight"]) if is_rec_item else _safe_num(entry.get("earned_score"), float(meta["weight"]))
+                score_str = str(earned_v)
+                if is_rec_item:
+                    base_m = memo_raw or formal_raw or f"{meta['title']} 관련 보완 권고"
+                    saved_memo = base_m if base_m.startswith("[점수 미반영]") else f"[점수 미반영] {base_m}"
+                    saved_formal = saved_memo
+                    onsite_for_ai.append({"item_id": iid, "title": meta["title"], "memo": saved_memo, "is_recommend": True})
+                elif earned_v < float(meta["weight"]):
+                    saved_memo = memo_raw
+                    saved_formal = formal_raw or memo_raw or f"{meta['title']} 현장 관리 미흡"
+                    onsite_for_ai.append({"item_id": iid, "title": meta["title"], "memo": saved_formal, "is_recommend": False})
+                else:
+                    # 만점(적합)이고 권고 체크도 아닌 경우 -> 단순 참고 메모만 보관하고 지적문구(CAR)는 비움
+                    saved_memo = memo_raw.replace("[점수 미반영]", "").strip()
+                    saved_formal = ""
 
             row_payload = {
                 "현장키": skey,
@@ -2112,9 +2619,9 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
                 "항목ID": iid,
                 "항목명": meta["title"],
                 "배점": str(meta["weight"]),
-                "현장득점": str(earned_v),
-                "현장간편메모": memo_raw,
-                "보고서정식지적문구": formal_raw or memo_raw,
+                "현장득점": score_str,
+                "현장간편메모": saved_memo,
+                "보고서정식지적문구": saved_formal,
                 "근거사진파일ID목록": ",".join(fids),
                 "근거사진URL목록": ",".join(urls),
                 "개선조치내용": exist.get("개선조치내용", "") if exist else "",
@@ -2128,15 +2635,24 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
             else:
                 site_list.append(row_payload)
 
+        # 3) 표지 프로필 내 우수사례 / 주요 설비·CCP 현황 저장
         try:
             prof = json.loads(target.get("표지프로필JSON") or "{}")
         except Exception:
             prof = {}
+        if body.best_practices is not None:
+            prof["best_practices"] = body.best_practices.strip()
+        if body.process_ccp_memo is not None:
+            prof["process_ccp_memo"] = body.process_ccp_memo.strip()
+        target["표지프로필JSON"] = json.dumps(prof, ensure_ascii=False)
 
-        temp_sc = compute_visit_scorecard(target, doc_rows, site_list, custom_master)
+        # 4) AI 문장 정식화 및 표지 종합의견 자동 구성
+        temp_sc = compute_visit_scorecard(target, doc_list, site_list, custom_master)
+        onsite_ai_ids = {x["item_id"] for x in onsite_for_ai}
         doc_deds = [
             {"title": d["title"], "note": d["note"]}
-            for d in temp_sc["deductions"] if d["stage"] == "PRE_DOC"
+            for d in temp_sc["deductions"]
+            if d["stage"] == "PRE_DOC" and d["item_id"] not in onsite_ai_ids
         ]
 
         if body.run_ai_polish:
@@ -2146,20 +2662,36 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
                 doc_deductions=doc_deds,
                 onsite_notes=onsite_for_ai,
                 interview_memo=body.interview_memo,
+                best_practices=prof.get("best_practices", ""),
+                process_ccp_memo=prof.get("process_ccp_memo", ""),
             )
             p_map = ai_polished.get("polished_onsite") or {}
             for sr in site_list:
                 if sr.get("방문ID") == body.visit_id and sr.get("항목ID") in p_map:
-                    sr["보고서정식지적문구"] = str(p_map[sr["항목ID"]]).strip()
+                    polished_txt = str(p_map[sr["항목ID"]]).strip()
+                    if sr.get("현장간편메모", "").startswith("[점수 미반영]") and not polished_txt.startswith("[점수 미반영]"):
+                        polished_txt = f"[점수 미반영] {polished_txt}"
+                    sr["보고서정식지적문구"] = polished_txt
+            for dr in doc_list:
+                if dr.get("방문ID") == body.visit_id and dr.get("항목ID") in p_map:
+                    polished_dtxt = str(p_map[dr["항목ID"]]).strip()
+                    if dr.get("감점확정여부") == "RECOMMEND" and not polished_dtxt.startswith("[점수 미반영]"):
+                        polished_dtxt = f"[점수 미반영] {polished_dtxt}"
+                    dr["관리자확정지적문구"] = polished_dtxt
+                    dr["보고서지적문구"] = polished_dtxt
+                    docs_modified = True
             if ai_polished.get("overall_opinion"):
                 target["종합의견"] = str(ai_polished["overall_opinion"]).strip()
         elif body.interview_memo.strip():
             target["종합의견"] = body.interview_memo.strip()
 
+        if docs_modified:
+            save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
         save_records_to_ws(tabs["site"], ONSITE_COLS, site_list, prev_row_cnt=len(raw_site))
 
         target["자동부적합여부"] = "Y" if body.auto_fail else "N"
-        final_sc = compute_visit_scorecard(target, doc_rows, site_list, custom_master)
+        final_sc = compute_visit_scorecard(target, doc_list, site_list, custom_master)
+        target["사전알람건수"] = str(final_sc["alert_cnt"])
         target["종합점수_퍼센트"] = str(final_sc["avg_pct"])
         target["최종등급"] = final_sc["grade"]
         target["진행상태"] = "현장점검완료"
@@ -2175,7 +2707,7 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
 
 
 @app.get("/api/admin/report/excel")
-def api_admin_download_excel(visit_id: str, pw: str = ""):
+def api_admin_download_excel(visit_id: str, pw: str = "", mode: str = "audit"):
     expected = os.environ.get("ADMIN_PASSWORD", "2082").strip()
     if pw.strip() != expected:
         raise HTTPException(status_code=401, detail="비밀번호 오류")
@@ -2193,10 +2725,14 @@ def api_admin_download_excel(visit_id: str, pw: str = ""):
     site_rows = rows_to_records(api_call_with_retry(tabs["site"].get_all_values))
     sc = compute_visit_scorecard(target, doc_rows, site_rows, custom_master)
 
-    xlsx_bytes = build_visit_report_xlsx_bytes(target, sc)
+    rep_mode = "car" if str(mode or "").strip().lower() == "car" else "audit"
+    xlsx_bytes = build_visit_report_xlsx_bytes(target, sc, report_mode=rep_mode)
     dt_short = re.sub(r"[^0-9]", "", target.get("방문예정일", ""))[2:8] or now_kst().strftime("%y%m%d")
     safe_comp = re.sub(r'[\\/:*?"<>|]+', "_", target["업체명"])
-    filename_kr = f"{dt_short} [연세유업]협력업체 방문 점검 보고서_{safe_comp}.xlsx"
+    if rep_mode == "car":
+        filename_kr = f"{dt_short} (연세유업)개선대책보고서_{safe_comp}.xlsx"
+    else:
+        filename_kr = f"{dt_short} [연세유업]협력업체 방문 점검 보고서_{safe_comp}.xlsx"
     encoded_fn = quote(filename_kr)
 
     return StreamingResponse(
@@ -2204,6 +2740,7 @@ def api_admin_download_excel(visit_id: str, pw: str = ""):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_fn}"},
     )
+
 
 
 @app.get("/{full_path:path}")
