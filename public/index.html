@@ -1,0 +1,1679 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>연세유업 협력업체 방문점검 AX 시스템</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <style>
+    :root {
+      --navy: #002659;
+      --blue: #003378;
+      --mid: #0052B4;
+      --light: #EFF6FF;
+      --bg: #F1F5F9;
+      --card: #FFFFFF;
+      --border: #CBD5E1;
+      --border-soft: #E2E8F0;
+      --text: #0F172A;
+      --sub: #334155;
+      --muted: #64748B;
+      --ok-fg: #047857;
+      --ok-bg: #ECFDF5;
+      --warn-fg: #B45309;
+      --warn-bg: #FFFBEB;
+      --err-fg: #B91C1C;
+      --err-bg: #FEF2F2;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Pretendard', 'Malgun Gothic', -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      background: linear-gradient(90deg, #002352 0%, #003378 100%);
+      color: #FFFFFF;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+    }
+    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 11.5px; color: #BFDBFE; margin-top: 1px; }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 18px 16px 60px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border-soft);
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--navy);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 820px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+
+    .stat-box {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat-lbl { font-size: 12px; font-weight: 700; color: var(--muted); }
+    .stat-val { font-size: 22px; font-weight: 900; color: var(--navy); margin-top: 4px; }
+
+    .form-group { display: flex; flex-direction: column; gap: 5px; }
+    .form-lbl { font-size: 12.5px; font-weight: 700; color: var(--sub); }
+    .form-input, .form-select, .form-textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: #FFFFFF;
+      color: var(--text);
+    }
+    .form-input:focus, .form-select:focus, .form-textarea:focus {
+      outline: none;
+      border-color: var(--mid);
+      box-shadow: 0 0 0 3px rgba(0, 82, 180, 0.12);
+    }
+    .form-textarea { resize: vertical; min-height: 74px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: all 0.14s;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #F8FAFC; border-color: #94A3B8; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+    .btn-primary:hover { background: var(--mid); border-color: var(--mid); }
+    .btn-ok { background: var(--ok-fg); color: #FFFFFF; border-color: var(--ok-fg); }
+    .btn-ok:hover { background: #065F46; }
+    .btn-warn { background: #D97706; color: #FFFFFF; border-color: #D97706; }
+    .btn-err { background: var(--err-fg); color: #FFFFFF; border-color: var(--err-fg); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+    .btn-lg { padding: 12px 20px; font-size: 15px; border-radius: 10px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .b-ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid #6EE7B7; }
+    .b-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid #FCD34D; }
+    .b-err { background: var(--err-bg); color: var(--err-fg); border: 1px solid #FCA5A5; }
+    .b-info { background: #EFF6FF; color: #1D4ED8; border: 1px solid #93C5FD; }
+    .b-gray { background: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 16px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .tab-btn {
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--sub);
+      font-weight: 800;
+      font-size: 13.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn.active {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-soft);
+      background: #F8FAFC;
+      border-radius: 8px;
+      margin-bottom: 8px;
+    }
+    .switch-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--blue);
+      cursor: pointer;
+    }
+
+    .doc-item-card {
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: #FFFFFF;
+      transition: border-color 0.15s;
+    }
+    .doc-item-card.st-pass { border-left: 5px solid var(--ok-fg); }
+    .doc-item-card.st-warn { border-left: 5px solid #D97706; background: #FFFDF7; }
+    .doc-item-card.st-err  { border-left: 5px solid var(--err-fg); background: #FFF8F8; }
+
+    .progress-wrap {
+      height: 12px;
+      background: #E2E8F0;
+      border-radius: 99px;
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, #003378, #0284C7);
+      transition: width 0.25s ease;
+    }
+
+    .tbl-wrap { width: 100%; overflow-x: auto; }
+    table.std-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.std-tbl th {
+      background: #F8FAFC;
+      border-bottom: 1.5px solid var(--border);
+      padding: 9px 10px;
+      text-align: center;
+      font-weight: 800;
+      color: var(--sub);
+      white-space: nowrap;
+    }
+    table.std-tbl td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      text-align: center;
+      vertical-align: middle;
+    }
+    table.std-tbl tr:hover td { background: #F8FAFC; }
+
+    .thumb-grid { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .thumb-img {
+      width: 78px;
+      height: 78px;
+      object-fit: cover;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 12px 18px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 700;
+      z-index: 999;
+      display: none;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.28);
+      max-width: 90vw;
+    }
+
+    /* 연세포털 전자결재 기안문 미리보기 & 인쇄 전용 스타일 */
+    .approval-preview-wrap {
+      background: #FFFFFF;
+      padding: 20px;
+      border: 1px solid #94A3B8;
+      border-radius: 8px;
+      overflow-x: auto;
+    }
+
+    @media print {
+      body { background: #FFFFFF; }
+      .no-print, .topbar, .tabs { display: none !important; }
+      .container { max-width: 100%; padding: 0; margin: 0; }
+      .card { border: none; box-shadow: none; padding: 0; margin: 0; }
+      .approval-preview-wrap { border: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar no-print">
+    <div>
+      <div class="brand-title" id="hdrTitle">연세유업 협력업체 방문점검 AX 포털</div>
+      <div class="brand-sub" id="hdrSub">아산공장 품질안전부문 식품안전팀 · Pre-Audit &amp; On-Site 통합 시스템</div>
+    </div>
+    <div id="hdrRightBox" style="display:flex; gap:8px; align-items:center;"></div>
+  </header>
+
+  <main class="container" id="appRoot">
+    <div class="card" style="text-align:center; padding:40px;">시스템 데이터를 불러오는 중입니다...</div>
+  </main>
+
+  <div class="toast" id="toastBox"></div>
+
+<script>
+// ==============================================================================
+// 전역 상태 및 공통 유틸리티
+// ==============================================================================
+const URL_PARAMS = new URLSearchParams(window.location.search);
+const PARTNER_TOKEN = (URL_PARAMS.get('token') || '').trim();
+const PARTNER_MODE = (URL_PARAMS.get('mode') || '').trim().toLowerCase(); // '' | 'car'
+
+let META_CONFIG = null;
+let ADMIN_PW = sessionStorage.getItem('yonsei_visit_admin_pw') || '';
+let ADMIN_VISITS = [];
+let SELECTED_VISIT_ID = '';
+let ADMIN_ACTIVE_TAB = 'list'; // list | create | predoc | onsite | report
+
+// 신규 일정 생성용 임시 상태
+let CREATE_FORM_STATE = {
+  partner_type: 'TYPE_A',
+  switches: {},
+  excluded_ids: new Set()
+};
+
+// 현장점검 임시 사진 버퍼: { item_id: [{file_name, mime_type, base64_data}] }
+let ONSITE_NEW_PHOTOS = {};
+let PARTNER_SESSION = null;
+
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, ms = 3200) {
+  const el = document.getElementById('toastBox');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._tid);
+  el._tid = setTimeout(() => { el.style.display = 'none'; }, ms);
+}
+
+async function apiFetch(url, options = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+  if (ADMIN_PW) {
+    headers['X-Admin-Password'] = ADMIN_PW;
+  }
+  const resp = await fetch(url, Object.assign({}, options, { headers }));
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.detail || data.message || `요청 실패 (HTTP ${resp.status})`);
+  }
+  return data;
+}
+
+// Vercel 4.5MB 한도 우회를 위한 고해상도 문서/사진 자동 리사이징 압축기
+async function fileToOptimizedBase64(file) {
+  const isImage = file.type && file.type.startsWith('image/');
+  if (!isImage) {
+    if (file.size > 4.2 * 1024 * 1024) {
+      throw new Error('PDF/문서 파일은 4MB 이하로 분할하거나 이미지(JPG/PNG)로 업로드해 주세요.');
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ base64: reader.result, mime: file.type || 'application/pdf', name: file.name });
+      reader.onerror = () => reject(new Error('파일 읽기에 실패했습니다.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 1850;
+        let w = img.width;
+        let h = img.height;
+        if (w > MAX_DIM || h > MAX_DIM) {
+          if (w >= h) {
+            h = Math.round((h * MAX_DIM) / w);
+            w = MAX_DIM;
+          } else {
+            w = Math.round((w * MAX_DIM) / h);
+            h = MAX_DIM;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+        const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+        resolve({ base64: compressedDataUrl, mime: 'image/jpeg', name: cleanName });
+      };
+      img.onerror = () => reject(new Error('이미지 디코딩에 실패했습니다.'));
+      img.src = ev.target.result;
+    };
+    reader.onerror = () => reject(new Error('이미지 파일 읽기 실패'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function statusBadgeHtml(st) {
+  const s = String(st || '');
+  if (s.includes('방문가능') || s.includes('점검완료')) return `<span class="badge b-ok">${esc(s)}</span>`;
+  if (s.includes('알람') || s.includes('보완') || s.includes('회신대기')) return `<span class="badge b-warn">${esc(s)}</span>`;
+  if (s.includes('발송대기')) return `<span class="badge b-gray">${esc(s)}</span>`;
+  return `<span class="badge b-info">${esc(s)}</span>`;
+}
+
+function aiAlertBadgeHtml(code, badgeTxt) {
+  const c = String(code || '');
+  const lbl = badgeTxt || '미제출';
+  if (c === 'PASS') return `<span class="badge b-ok">✓ ${esc(lbl)}</span>`;
+  if (c === 'WARN_PARTIAL') return `<span class="badge b-warn">⚠️ ${esc(lbl)}</span>`;
+  if (c === 'ALERT_EXPIRED' || c === 'ALERT_MISMATCH') return `<span class="badge b-err">🚨 ${esc(lbl)}</span>`;
+  return `<span class="badge b-gray">${esc(lbl)}</span>`;
+}
+
+// ==============================================================================
+// 초기 부팅 라우터
+// ==============================================================================
+window.addEventListener('DOMContentLoaded', async () => {
+  try {
+    META_CONFIG = await apiFetch('/api/meta/config');
+  } catch (e) {
+    META_CONFIG = { sections: [], partner_types: {}, switches: {}, cover_fields: [], master_checklist: [] };
+  }
+
+  if (PARTNER_TOKEN) {
+    if (PARTNER_MODE === 'car') {
+      await initPartnerCarPortal();
+    } else {
+      await initPartnerPreAuditPortal();
+    }
+  } else {
+    initAdminApp();
+  }
+});
+
+// ==============================================================================
+// [VIEW A] 협력업체 사전서류 제출 포털 (/?token=...)
+// ==============================================================================
+async function initPartnerPreAuditPortal() {
+  document.getElementById('hdrTitle').textContent = '연세유업 협력업체 방문점검 사전서류 등록 포털';
+  const root = document.getElementById('appRoot');
+  try {
+    PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    renderPartnerPreAuditPortal();
+  } catch (e) {
+    root.innerHTML = `<div class="card" style="border-color:#FCA5A5; background:#FEF2F2; color:#991B1C; font-weight:800; padding:28px; text-align:center;">⚠️ ${esc(e.message)}</div>`;
+  }
+}
+
+function renderPartnerPreAuditPortal() {
+  const s = PARTNER_SESSION;
+  const root = document.getElementById('appRoot');
+  const uploadedMap = s.uploaded_docs || {};
+  const items = s.pre_doc_items || [];
+  const doneCnt = items.filter(it => Boolean(uploadedMap[it.id])).length;
+  const pct = items.length > 0 ? Math.round((doneCnt / items.length) * 100) : 0;
+
+  document.getElementById('hdrRightBox').innerHTML =
+    `<span class="badge b-info">${esc(s.partner_type_label)}</span>` +
+    `<span class="badge b-ok">방문예정: ${esc(s.visit_date)}</span>`;
+
+  const swHtml = (s.available_switches || []).length
+    ? `<div style="margin-top:14px; padding-top:12px; border-top:1px dashed var(--border);">
+         <div style="font-weight:800; color:var(--navy); margin-bottom:8px;">⚙️ 귀사 공장 설비 · 운영 해당 여부 (미보유 항목 체크 해제 시 서류 제출 목록에서 자동 제외됩니다)</div>
+         ${s.available_switches.map(sw => {
+           const checked = s.switches[sw.key] !== undefined ? Boolean(s.switches[sw.key]) : Boolean(sw.default);
+           return `<label class="switch-row" style="cursor:pointer;">
+             <div>
+               <div style="font-weight:800;">${esc(sw.label)}</div>
+               <div style="font-size:12px; color:var(--muted);">해제 시: ${esc(sw.off_reason)}</div>
+             </div>
+             <input type="checkbox" class="partner-sw-chk" data-sw="${esc(sw.key)}" ${checked ? 'checked' : ''} />
+           </label>`;
+         }).join('')}
+       </div>`
+    : '';
+
+  root.innerHTML = `
+    <div class="card" style="background:linear-gradient(135deg,#002352 0%,#003B8E 100%); color:#FFFFFF; border:none;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
+        <div>
+          <div style="font-size:12.5px; color:#BFDBFE; font-weight:700;">연세유업 품질안전부문 식품안전팀</div>
+          <h2 style="font-size:21px; font-weight:900; margin-top:2px;">[${esc(s.company_name)}] 방문점검 사전 확인서류 제출</h2>
+          <div style="font-size:13px; color:#E0F2FE; margin-top:5px;">
+            • 서류 제출 기한: <b>${esc(s.due_date)}까지</b> &nbsp;|&nbsp; 현장 방문 예정일: <b>${esc(s.visit_date)}</b>
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:24px; font-weight:900;">${doneCnt} / ${items.length}건 (${pct}%)</div>
+          <div style="font-size:12px; color:#BFDBFE;">파일 선택 즉시 자동 저장됩니다 (새로고침 안전)</div>
+        </div>
+      </div>
+      <div class="progress-wrap" style="background:rgba(255,255,255,0.2); margin-top:12px;">
+        <div class="progress-bar" style="width:${pct}%; background:#38BDF8;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">1. 협력회사 기본 현황 입력 (방문점검 보고서 표지 자동 반영)</div>
+        <button type="button" class="btn btn-primary" onclick="savePartnerProfileAndSwitches()">💾 기본정보 및 설비조건 저장</button>
+      </div>
+      <div class="grid-2">
+        ${(s.cover_fields || []).map(f => `
+          <div class="form-group">
+            <label class="form-lbl">${esc(f.label)} ${f.required ? '<span style="color:#DC2626;">*</span>' : ''}</label>
+            <input type="text" class="form-input partner-prof-inp" data-fkey="${esc(f.key)}"
+              value="${esc((s.profile || {})[f.key] || '')}" placeholder="${esc(f.placeholder || '')}" />
+          </div>
+        `).join('')}
+      </div>
+      ${swHtml}
+      <div style="margin-top:12px; text-align:right;">
+        <button type="button" class="btn btn-primary" onclick="savePartnerProfileAndSwitches()">💾 기본정보 및 설비조건 저장 (항목 갱신)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">2. 사전 확인 서류 업로드 (AI 실시간 정합성 · 유효기간 체크)</div>
+        <span style="font-size:12.5px; color:var(--muted); font-weight:700;">이미지(JPG/PNG) 또는 PDF 업로드 가능</span>
+      </div>
+      <div id="partnerDocsList">
+        ${items.map((it, idx) => renderPartnerDocCardHtml(it, idx + 1, uploadedMap[it.id])).join('')}
+      </div>
+      <div style="margin-top:20px; padding-top:16px; border-top:2px solid var(--border); text-align:center;">
+        <button type="button" class="btn btn-ok btn-lg" onclick="submitPartnerCompletePreAudit()">
+          ✅ 모든 사전 서류 확인 및 최종 제출 완료
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderPartnerDocCardHtml(it, seqNo, log) {
+  const code = log ? log.AI판정코드 : '';
+  const stCls = !log ? '' : (code === 'PASS' ? 'st-pass' : (code === 'WARN_PARTIAL' ? 'st-warn' : 'st-err'));
+  const secObj = (META_CONFIG.sections || []).find(s => s.code === it.section) || {};
+
+  let resultBox = '';
+  if (log) {
+    resultBox = `
+      <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:#F8FAFC; border:1px solid var(--border-soft); font-size:13px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
+          <div>
+            ${aiAlertBadgeHtml(code, log.AI알람배지)}
+            <strong style="margin-left:6px;">제출 파일: ${esc(log.파일명)}</strong>
+            <span style="font-size:11.5px; color:var(--muted); margin-left:6px;">(인식 날짜: ${esc(log.문서확인일자 || '-')})</span>
+          </div>
+          <a href="${esc(log.드라이브뷰어URL)}" target="_blank" rel="noopener" class="btn btn-sm">원본 보기 ↗</a>
+        </div>
+        <div style="color:var(--sub); font-weight:700;">↳ AI 검토 의견: ${esc(log.AI판독사유)}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="doc-item-card ${stCls}" id="pdoc_card_${esc(it.id)}">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+        <div style="flex:1; min-width:240px;">
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
+            <span class="badge b-gray">${esc(secObj.short_name || it.section)}</span>
+            <strong style="font-size:15px; color:var(--navy);">${seqNo}. ${esc(it.title)}</strong>
+          </div>
+          <div style="font-size:13px; color:var(--sub);">${esc(it.guide)}</div>
+        </div>
+        <div>
+          <label class="btn ${log ? '' : 'btn-primary'}" style="cursor:pointer;">
+            <span>${log ? '🔄 파일 교체 업로드' : '📤 증빙파일 선택'}</span>
+            <input type="file" accept="image/*,.pdf" style="display:none;"
+              onchange="handlePartnerFileSelect('${esc(it.id)}', this)" />
+          </label>
+        </div>
+      </div>
+      <div id="pdoc_status_${esc(it.id)}">${resultBox}</div>
+    </div>
+  `;
+}
+
+async function savePartnerProfileAndSwitches() {
+  const prof = {};
+  document.querySelectorAll('.partner-prof-inp').forEach(inp => {
+    prof[inp.getAttribute('data-fkey')] = inp.value.trim();
+  });
+  const sw = Object.assign({}, PARTNER_SESSION.switches || {});
+  document.querySelectorAll('.partner-sw-chk').forEach(chk => {
+    sw[chk.getAttribute('data-sw')] = chk.checked;
+  });
+
+  try {
+    showToast('기본정보 및 설비 조건을 저장하고 있습니다...');
+    await apiFetch('/api/partner/save-profile', {
+      method: 'POST',
+      body: JSON.stringify({ token: PARTNER_TOKEN, profile: prof, switches: sw })
+    });
+    PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    renderPartnerPreAuditPortal();
+    showToast('저장 완료 — 귀사 설비 조건에 맞춰 제출 항목이 갱신되었습니다.');
+  } catch (e) {
+    alert('저장 오류: ' + e.message);
+  }
+}
+
+async function handlePartnerFileSelect(itemId, fileInput) {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  const stBox = document.getElementById(`pdoc_status_${itemId}`);
+  if (stBox) {
+    stBox.innerHTML = `<div style="margin-top:10px; padding:10px; border-radius:8px; background:#EFF6FF; color:#1D4ED8; font-weight:800;">⏳ 파일 업로드 및 AI 정합성·유효기간 판독 중입니다 (약 3~6초)...</div>`;
+  }
+
+  try {
+    const opt = await fileToOptimizedBase64(file);
+    const res = await apiFetch('/api/partner/upload-doc', {
+      method: 'POST',
+      body: JSON.stringify({
+        token: PARTNER_TOKEN,
+        item_id: itemId,
+        file_name: opt.name,
+        mime_type: opt.mime,
+        base64_data: opt.base64
+      })
+    });
+    PARTNER_SESSION.uploaded_docs[itemId] = res.doc_log;
+    renderPartnerPreAuditPortal();
+    showToast(`[${res.doc_log.항목명}] 업로드 및 AI 판독 완료: ${res.doc_log.AI알람배지}`);
+  } catch (e) {
+    if (stBox) {
+      stBox.innerHTML = `<div style="margin-top:10px; padding:10px; border-radius:8px; background:#FEF2F2; color:#B91C1C; font-weight:800;">⚠️ 업로드 실패: ${esc(e.message)}</div>`;
+    }
+  } finally {
+    fileInput.value = '';
+  }
+}
+
+async function submitPartnerCompletePreAudit() {
+  const missingReq = [];
+  document.querySelectorAll('.partner-prof-inp').forEach(inp => {
+    const key = inp.getAttribute('data-fkey');
+    const meta = (PARTNER_SESSION.cover_fields || []).find(f => f.key === key);
+    if (meta && meta.required && !inp.value.trim()) {
+      missingReq.push(meta.label);
+    }
+  });
+  if (missingReq.length > 0) {
+    alert('상단 [1. 협력회사 기본 현황]의 필수 항목을 먼저 입력 후 저장해 주세요:\n- ' + missingReq.slice(0, 5).join('\n- '));
+    return;
+  }
+
+  await savePartnerProfileAndSwitches();
+
+  const items = PARTNER_SESSION.pre_doc_items || [];
+  const uploaded = PARTNER_SESSION.uploaded_docs || {};
+  const unsubmitted = items.filter(it => !uploaded[it.id]);
+  if (unsubmitted.length > 0) {
+    const ok = confirm(`아직 업로드되지 않은 항목이 ${unsubmitted.length}건 있습니다.\n미제출 항목은 감점 처리될 수 있습니다. 이대로 최종 제출하시겠습니까?`);
+    if (!ok) return;
+  }
+
+  try {
+    const res = await apiFetch('/api/partner/complete-preaudit', {
+      method: 'POST',
+      body: JSON.stringify({ token: PARTNER_TOKEN })
+    });
+    alert(res.message);
+    PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    renderPartnerPreAuditPortal();
+  } catch (e) {
+    alert('제출 오류: ' + e.message);
+  }
+}
+
+// ==============================================================================
+// [VIEW B] 협력업체 사후 개선대책(CAR) 회신 포털 (/?token=...&mode=car)
+// ==============================================================================
+async function initPartnerCarPortal() {
+  document.getElementById('hdrTitle').textContent = '연세유업 방문점검 개선대책(CAR) 온라인 회신 포털';
+  const root = document.getElementById('appRoot');
+  try {
+    PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    renderPartnerCarPortal();
+  } catch (e) {
+    root.innerHTML = `<div class="card" style="color:#B91C1C; font-weight:800; padding:28px; text-align:center;">⚠️ ${esc(e.message)}</div>`;
+  }
+}
+
+function renderPartnerCarPortal() {
+  const s = PARTNER_SESSION;
+  const deds = s.car_deductions || [];
+  const root = document.getElementById('appRoot');
+
+  root.innerHTML = `
+    <div class="card" style="background:#002659; color:#FFFFFF;">
+      <h2 style="font-size:20px; font-weight:900;">[${esc(s.company_name)}] 방문점검 지적사항 개선대책 등록</h2>
+      <div style="font-size:13px; color:#BFDBFE; margin-top:4px;">방문일: ${esc(s.visit_date)} &nbsp;|&nbsp; 항목별 개선조치 내용, 완료일 및 개선 후 사진을 등록해 주십시오.</div>
+    </div>
+    ${deds.length === 0
+      ? `<div class="card" style="text-align:center; padding:32px; font-weight:800; color:var(--ok-fg);">✓ 등록된 개선 요청(지적) 사항이 없습니다.</div>`
+      : deds.map((d, idx) => `
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title">${idx + 1}. ${esc(d.title)} <span class="badge b-warn">${d.stage === 'PRE_DOC' ? '사전서류' : '현장점검'}</span></div>
+            ${d.car_action ? '<span class="badge b-ok">✓ 회신 저장됨</span>' : '<span class="badge b-err">회신 대기</span>'}
+          </div>
+          <div style="background:#FEF2F2; border-left:4px solid #DC2626; padding:10px 12px; border-radius:6px; margin-bottom:12px; font-weight:700; color:#7F1D1D; white-space:pre-line;">
+            [연세유업 개선 요청사항]\n${esc(d.note)}
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-lbl">개선 조치 내용 *</label>
+              <textarea class="form-textarea" id="car_act_${esc(d.item_id)}" placeholder="원인 및 구체적인 개선 조치 사항을 입력해 주세요">${esc(d.car_action || '')}</textarea>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="form-group">
+                <label class="form-lbl">개선 완료(또는 예정)일 *</label>
+                <input type="date" class="form-input" id="car_dt_${esc(d.item_id)}" value="${esc(d.car_date || '')}" />
+              </div>
+              <div class="form-group">
+                <label class="form-lbl">개선 후 증빙 사진 첨부 (선택)</label>
+                <input type="file" accept="image/*" class="form-input" id="car_file_${esc(d.item_id)}" />
+                ${d.car_photo_url ? `<a href="${esc(d.car_photo_url)}" target="_blank" style="font-size:12px; color:var(--mid); font-weight:700;">등록된 개선 사진 보기 ↗</a>` : ''}
+              </div>
+              <button type="button" class="btn btn-primary" onclick="submitSingleCarItem('${esc(d.item_id)}', '${esc(d.stage)}')">💾 이 항목 개선대책 저장</button>
+            </div>
+          </div>
+        </div>
+      `).join('')}
+  `;
+}
+
+async function submitSingleCarItem(itemId, stage) {
+  const actTxt = document.getElementById(`car_act_${itemId}`).value.trim();
+  const dtTxt = document.getElementById(`car_dt_${itemId}`).value.trim();
+  const fInp = document.getElementById(`car_file_${itemId}`);
+  if (!actTxt || !dtTxt) {
+    alert('개선 조치 내용과 완료일을 모두 입력해 주세요.');
+    return;
+  }
+
+  let pName = '', pMime = '', pB64 = '';
+  if (fInp && fInp.files && fInp.files[0]) {
+    const opt = await fileToOptimizedBase64(fInp.files[0]);
+    pName = opt.name;
+    pMime = opt.mime;
+    pB64 = opt.base64;
+  }
+
+  try {
+    showToast('개선대책을 저장하고 있습니다...');
+    await apiFetch('/api/partner/submit-car', {
+      method: 'POST',
+      body: JSON.stringify({
+        token: PARTNER_TOKEN,
+        item_id: itemId,
+        stage: stage,
+        car_action: actTxt,
+        car_date: dtTxt,
+        photo_file_name: pName,
+        photo_mime_type: pMime,
+        photo_base64: pB64
+      })
+    });
+    PARTNER_SESSION = await apiFetch(`/api/partner/session?token=${encodeURIComponent(PARTNER_TOKEN)}`);
+    renderPartnerCarPortal();
+    showToast('개선대책이 정상 저장되었습니다.');
+  } catch (e) {
+    alert('저장 실패: ' + e.message);
+  }
+}
+
+// ==============================================================================
+// [VIEW C] 식품안전팀 관리자 통합 관제 · 현장 모바일 점검 · 연세포털 결재 복사 (/)
+// ==============================================================================
+function initAdminApp() {
+  if (!ADMIN_PW) {
+    renderAdminLoginGate();
+  } else {
+    loadAdminDashboard();
+  }
+}
+
+function renderAdminLoginGate() {
+  document.getElementById('hdrRightBox').innerHTML = '';
+  document.getElementById('appRoot').innerHTML = `
+    <div class="card" style="max-width:440px; margin:48px auto; padding:28px;">
+      <h2 style="font-size:19px; font-weight:900; color:var(--navy); margin-bottom:6px;">🔒 식품안전팀 관리자 접속</h2>
+      <p style="font-size:13px; color:var(--muted); margin-bottom:16px;">사전서류 AI 관제, 현장 사진 점검 및 연세포털 결재 기안문 생성 시스템입니다.</p>
+      <form onsubmit="event.preventDefault(); doAdminLogin();">
+        <div class="form-group" style="margin-bottom:14px;">
+          <label class="form-lbl">관리자 비밀번호</label>
+          <input type="password" id="inpAdminPw" class="form-input" placeholder="비밀번호 입력" autofocus />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%; padding:11px;">접속하기</button>
+      </form>
+    </div>
+  `;
+}
+
+async function doAdminLogin() {
+  const pw = document.getElementById('inpAdminPw').value.trim();
+  if (!pw) return;
+  ADMIN_PW = pw;
+  try {
+    await loadAdminDashboard();
+    sessionStorage.setItem('yonsei_visit_admin_pw', pw);
+  } catch (e) {
+    ADMIN_PW = '';
+    sessionStorage.removeItem('yonsei_visit_admin_pw');
+    alert('비밀번호가 일치하지 않거나 서버 연결에 실패했습니다: ' + e.message);
+  }
+}
+
+async function loadAdminDashboard() {
+  const data = await apiFetch('/api/admin/dashboard');
+  ADMIN_VISITS = data.visits || [];
+  if (!SELECTED_VISIT_ID && ADMIN_VISITS.length > 0) {
+    SELECTED_VISIT_ID = ADMIN_VISITS[0].schedule.방문ID;
+  }
+  document.getElementById('hdrRightBox').innerHTML = `
+    <button class="btn btn-sm" onclick="loadAdminDashboard()">🔄 새로고침</button>
+    <button class="btn btn-sm" onclick="sessionStorage.removeItem('yonsei_visit_admin_pw'); ADMIN_PW=''; renderAdminLoginGate();">로그아웃</button>
+  `;
+  renderAdminMain();
+}
+
+function getSelectedVisitPack() {
+  return ADMIN_VISITS.find(v => v.schedule.방문ID === SELECTED_VISIT_ID) || ADMIN_VISITS[0] || null;
+}
+
+function switchAdminTab(tabKey, visitId = '') {
+  if (visitId) SELECTED_VISIT_ID = visitId;
+  ADMIN_ACTIVE_TAB = tabKey;
+  ONSITE_NEW_PHOTOS = {};
+  renderAdminMain();
+}
+
+function renderAdminMain() {
+  const root = document.getElementById('appRoot');
+  const sel = getSelectedVisitPack();
+  const selName = sel ? sel.schedule.업체명 : '선택 없음';
+
+  const waitInviteCnt = ADMIN_VISITS.filter(v => v.schedule.진행상태 === '안내발송대기').length;
+  const readyVisitCnt = ADMIN_VISITS.filter(v => v.schedule.진행상태.includes('방문가능')).length;
+  const alertVisitCnt = ADMIN_VISITS.filter(v => Number(v.scorecard.alert_cnt || 0) > 0).length;
+  const doneVisitCnt = ADMIN_VISITS.filter(v => v.schedule.진행상태 === '현장점검완료').length;
+
+  let tabBodyHtml = '';
+  if (ADMIN_ACTIVE_TAB === 'list') tabBodyHtml = renderAdminListTab();
+  else if (ADMIN_ACTIVE_TAB === 'create') tabBodyHtml = renderAdminCreateTab();
+  else if (ADMIN_ACTIVE_TAB === 'predoc') tabBodyHtml = renderAdminPreDocTab(sel);
+  else if (ADMIN_ACTIVE_TAB === 'onsite') tabBodyHtml = renderAdminOnSiteTab(sel);
+  else if (ADMIN_ACTIVE_TAB === 'report') tabBodyHtml = renderAdminReportTab(sel);
+
+  root.innerHTML = `
+    <div class="grid-4 no-print" style="margin-bottom:14px;">
+      <div class="stat-box"><div class="stat-lbl">전체 등록 방문점검</div><div class="stat-val">${ADMIN_VISITS.length}개사</div></div>
+      <div class="stat-box"><div class="stat-lbl">초기안내 발송대기 (수동개시 전)</div><div class="stat-val" style="color:#475569;">${waitInviteCnt}개사</div></div>
+      <div class="stat-box"><div class="stat-lbl">사전 서류 미비·알람 보유</div><div class="stat-val" style="color:var(--warn-fg);">${alertVisitCnt}개사</div></div>
+      <div class="stat-box"><div class="stat-lbl">사전완료(방문가능) / 현장마감</div><div class="stat-val" style="color:var(--ok-fg);">${readyVisitCnt} / ${doneVisitCnt}개사</div></div>
+    </div>
+
+    <div class="tabs no-print">
+      <button class="tab-btn ${ADMIN_ACTIVE_TAB === 'list' ? 'active' : ''}" onclick="switchAdminTab('list')">📋 전체 방문점검 현황</button>
+      <button class="tab-btn ${ADMIN_ACTIVE_TAB === 'create' ? 'active' : ''}" onclick="resetCreateFormState(); switchAdminTab('create')">➕ 신규 일정 · 맞춤항목 세팅</button>
+      <button class="tab-btn ${ADMIN_ACTIVE_TAB === 'predoc' ? 'active' : ''}" onclick="switchAdminTab('predoc')">🤖 사전서류 AI 관제 · 메일 (${esc(selName)})</button>
+      <button class="tab-btn ${ADMIN_ACTIVE_TAB === 'onsite' ? 'active' : ''}" onclick="switchAdminTab('onsite')">📸 현장 모바일 촬영 · 인터뷰 (${esc(selName)})</button>
+      <button class="tab-btn ${ADMIN_ACTIVE_TAB === 'report' ? 'active' : ''}" onclick="switchAdminTab('report')">📑 연세포털 결재복사 · 보고서 (${esc(selName)})</button>
+    </div>
+
+    ${tabBodyHtml}
+  `;
+}
+
+// ------------------------------------------------------------------------------
+// [관리자 탭 1] 전체 방문점검 목록
+// ------------------------------------------------------------------------------
+function renderAdminListTab() {
+  if (ADMIN_VISITS.length === 0) {
+    return `<div class="card" style="text-align:center; padding:36px;">
+      <p style="font-weight:800; margin-bottom:12px;">아직 등록된 방문점검 일정이 없습니다.</p>
+      <button class="btn btn-primary" onclick="resetCreateFormState(); switchAdminTab('create')">+ 첫 방문점검 일정 등록하기</button>
+    </div>`;
+  }
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">방문점검 대상 업체 관제 보드</div>
+        <button class="btn btn-primary btn-sm" onclick="resetCreateFormState(); switchAdminTab('create')">+ 신규 방문일정 등록</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="std-tbl">
+          <thead>
+            <tr>
+              <th>방문예정일</th>
+              <th>업체명</th>
+              <th>업체유형</th>
+              <th>서류기한</th>
+              <th>사전서류 제출</th>
+              <th>AI 결함알람</th>
+              <th>진행상태</th>
+              <th>종합점수(등급)</th>
+              <th>바로가기 관리</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ADMIN_VISITS.map(v => {
+              const s = v.schedule;
+              const sc = v.scorecard;
+              const pMeta = (META_CONFIG.partner_types || {})[s.업체유형] || {};
+              return `
+                <tr>
+                  <td><b>${esc(s.방문예정일)}</b></td>
+                  <td style="text-align:left;"><strong>${esc(s.업체명)}</strong></td>
+                  <td><span class="badge b-gray">${esc(pMeta.label || s.업체유형)}</span></td>
+                  <td>${esc(s.서류제출기한)}</td>
+                  <td><b>${sc.pre_submitted_cnt} / ${sc.pre_total_cnt}건</b></td>
+                  <td>${sc.alert_cnt > 0 ? `<span class="badge b-err">알람 ${sc.alert_cnt}건</span>` : `<span class="badge b-ok">이상없음</span>`}</td>
+                  <td>${statusBadgeHtml(s.진행상태)}</td>
+                  <td><b>${sc.avg_pct}% (${esc(sc.grade)})</b></td>
+                  <td>
+                    <div style="display:flex; gap:4px; justify-content:center;">
+                      <button class="btn btn-sm ${s.진행상태 === '안내발송대기' ? 'btn-primary' : ''}" onclick="switchAdminTab('predoc', '${esc(s.방문ID)}')">
+                        ${s.진행상태 === '안내발송대기' ? '📧 항목확인·발송' : '사전서류'}
+                      </button>
+                      <button class="btn btn-sm" onclick="switchAdminTab('onsite', '${esc(s.방문ID)}')">📸 현장점검</button>
+                      <button class="btn btn-sm btn-ok" onclick="switchAdminTab('report', '${esc(s.방문ID)}')">📋 결재·보고서</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------------------
+// [관리자 탭 2] 신규 일정 생성 & 적용 점검항목 사전 커스텀 (발송 전 확인)
+// ------------------------------------------------------------------------------
+function resetCreateFormState() {
+  const defType = 'TYPE_A';
+  const swObj = {};
+  const pMeta = (META_CONFIG.partner_types || {})[defType] || { available_switches: [] };
+  pMeta.available_switches.forEach(k => {
+    swObj[k] = ((META_CONFIG.switches || {})[k] || {}).default !== false;
+  });
+  CREATE_FORM_STATE = { partner_type: defType, switches: swObj, excluded_ids: new Set() };
+}
+
+function onCreateTypeChange(newType) {
+  CREATE_FORM_STATE.partner_type = newType;
+  CREATE_FORM_STATE.switches = {};
+  CREATE_FORM_STATE.excluded_ids = new Set();
+  const pMeta = (META_CONFIG.partner_types || {})[newType] || { available_switches: [] };
+  pMeta.available_switches.forEach(k => {
+    CREATE_FORM_STATE.switches[k] = ((META_CONFIG.switches || {})[k] || {}).default !== false;
+  });
+  refreshCreateChecklistPreview();
+}
+
+function getPreviewItemsForCreate() {
+  const pType = CREATE_FORM_STATE.partner_type;
+  const pMeta = (META_CONFIG.partner_types || {})[pType] || { active_sections: [] };
+  const activeSecs = new Set(pMeta.active_sections || []);
+  return (META_CONFIG.master_checklist || []).filter(it => {
+    if (!activeSecs.has(it.section)) return false;
+    if (!(it.types || []).includes(pType)) return false;
+    const alwaysOn = (it.always_on_types || []).includes(pType);
+    if (it.switch_key && !alwaysOn) {
+      const swVal = Boolean(CREATE_FORM_STATE.switches[it.switch_key]);
+      if ((!it.reverse_switch && !swVal) || (it.reverse_switch && swVal)) return false;
+    }
+    return true;
+  });
+}
+
+function renderAdminCreateTab() {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">신규 방문점검 일정 생성 및 맞춤 점검항목 확인</div>
+        <span class="badge b-info">일정 생성 후 [안내 메일 발송]을 눌러야 업체에 전송됩니다</span>
+      </div>
+      <div class="grid-3">
+        <div class="form-group">
+          <label class="form-lbl">협력업체명 *</label>
+          <input type="text" id="cr_comp" class="form-input" placeholder="예: 삼륭물산㈜ / 아그라나프루트코리아" />
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">거래처코드 (선택)</label>
+          <input type="text" id="cr_code" class="form-input" placeholder="예: 00465" />
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">업체 유형 (자동 가지치기 기준) *</label>
+          <select id="cr_type" class="form-select" onchange="onCreateTypeChange(this.value)">
+            ${Object.values(META_CONFIG.partner_types || {}).map(pt => `
+              <option value="${esc(pt.code)}" ${CREATE_FORM_STATE.partner_type === pt.code ? 'selected' : ''}>${esc(pt.label)}</option>
+            `).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">현장 방문 예정일 *</label>
+          <input type="date" id="cr_vdate" class="form-input" value="${todayIso}" />
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">사전 서류 제출 기한 *</label>
+          <input type="date" id="cr_ddate" class="form-input" value="${todayIso}" />
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">점검 목적</label>
+          <select id="cr_purpose" class="form-select">
+            <option value="정기심사">정기심사</option>
+            <option value="신규점검">신규점검</option>
+            <option value="특별점검">특별점검</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-lbl">연세유업 평가자 (기안문 표기) *</label>
+          <input type="text" id="cr_auditor" class="form-input" value="식품안전팀 곽정혁 주임" />
+        </div>
+        <div class="form-group" style="grid-column: span 2;">
+          <label class="form-lbl">협력업체 담당자 이메일 (쉼표로 복수 입력 가능) *</label>
+          <input type="text" id="cr_email" class="form-input" placeholder="예: partner@company.co.kr" />
+        </div>
+      </div>
+
+      <div id="cr_preview_box" style="margin-top:18px;"></div>
+
+      <div style="margin-top:18px; text-align:right;">
+        <button type="button" class="btn btn-primary btn-lg" onclick="submitCreateSchedule()">
+          ✓ 이 항목 구성으로 방문점검 생성 (발송 대기 상태로 이동)
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function refreshCreateChecklistPreview() {
+  const box = document.getElementById('cr_preview_box');
+  if (!box) return;
+  const pType = CREATE_FORM_STATE.partner_type;
+  const pMeta = (META_CONFIG.partner_types || {})[pType] || { available_switches: [] };
+  const items = getPreviewItemsForCreate();
+  const preItems = items.filter(x => x.stage === 'PRE_DOC');
+  const siteItems = items.filter(x => x.stage === 'ON_SITE');
+
+  const swHtml = (pMeta.available_switches || []).map(k => {
+    const sw = (META_CONFIG.switches || {})[k];
+    if (!sw) return '';
+    const isOn = Boolean(CREATE_FORM_STATE.switches[k]);
+    return `
+      <label class="switch-row" style="cursor:pointer;">
+        <span><b>${esc(sw.label)}</b> <span style="font-size:12px; color:var(--muted);">(${esc(sw.off_reason)})</span></span>
+        <input type="checkbox" ${isOn ? 'checked' : ''}
+          onchange="CREATE_FORM_STATE.switches['${esc(k)}']=this.checked; refreshCreateChecklistPreview();" />
+      </label>
+    `;
+  }).join('');
+
+  box.innerHTML = `
+    <div style="padding:14px; border-radius:10px; background:#F8FAFC; border:1px solid var(--border);">
+      <div style="font-weight:800; color:var(--navy); margin-bottom:8px;">1) 설비 · 운영 조건 사전 스위치 (업체도 포털에서 변경 가능)</div>
+      ${swHtml || '<div style="font-size:12.5px; color:var(--muted); margin-bottom:8px;">해당 유형은 별도 설비 스위치 없이 최적 항목이 자동 적용됩니다.</div>'}
+
+      <div style="font-weight:800; color:var(--navy); margin:14px 0 8px;">
+        2) 적용될 점검 항목 미리보기 — 체크 해제 시 이번 업체 점검에서 제외됩니다
+        (사전서류 ${preItems.length}개 + 현장점검 ${siteItems.length}개)
+      </div>
+      <div class="grid-2">
+        ${items.map(it => {
+          const included = !CREATE_FORM_STATE.excluded_ids.has(it.id);
+          return `
+            <label style="display:flex; align-items:center; gap:8px; padding:8px 10px; background:#FFFFFF; border:1px solid var(--border-soft); border-radius:7px; cursor:pointer; opacity:${included ? '1' : '0.5'};">
+              <input type="checkbox" ${included ? 'checked' : ''}
+                onchange="if(this.checked) CREATE_FORM_STATE.excluded_ids.delete('${esc(it.id)}'); else CREATE_FORM_STATE.excluded_ids.add('${esc(it.id)}'); refreshCreateChecklistPreview();" />
+              <span class="badge ${it.stage === 'PRE_DOC' ? 'b-info' : 'b-warn'}">${it.stage === 'PRE_DOC' ? '사전서류' : '현장'}</span>
+              <span style="font-size:13px; font-weight:700;">${esc(it.title)} (${it.weight}점)</span>
+            </label>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+// 탭 전환 직후 미리보기 마운트 보정
+const _origRenderAdminMain = renderAdminMain;
+renderAdminMain = function() {
+  _origRenderAdminMain();
+  if (ADMIN_ACTIVE_TAB === 'create') {
+    refreshCreateChecklistPreview();
+  }
+};
+
+async function submitCreateSchedule() {
+  const comp = document.getElementById('cr_comp').value.trim();
+  const email = document.getElementById('cr_email').value.trim();
+  if (!comp || !email) {
+    alert('협력업체명과 담당자 이메일은 필수입니다.');
+    return;
+  }
+  try {
+    const res = await apiFetch('/api/admin/schedule/create', {
+      method: 'POST',
+      body: JSON.stringify({
+        vendor_code: document.getElementById('cr_code').value.trim(),
+        company_name: comp,
+        partner_type: CREATE_FORM_STATE.partner_type,
+        audit_purpose: document.getElementById('cr_purpose').value,
+        visit_date: document.getElementById('cr_vdate').value,
+        due_date: document.getElementById('cr_ddate').value,
+        auditor_name: document.getElementById('cr_auditor').value.trim(),
+        manager_email: email,
+        switches: CREATE_FORM_STATE.switches,
+        excluded_item_ids: Array.from(CREATE_FORM_STATE.excluded_ids)
+      })
+    });
+    SELECTED_VISIT_ID = res.visit_id;
+    await loadAdminDashboard();
+    switchAdminTab('predoc', res.visit_id);
+    showToast(res.message, 4500);
+  } catch (e) {
+    alert('생성 오류: ' + e.message);
+  }
+}
+
+// ------------------------------------------------------------------------------
+// [관리자 탭 3] 사전서류 AI 관제 · 수동 개시 안내메일 · 미비 알람/감점 확정
+// ------------------------------------------------------------------------------
+function renderAdminPreDocTab(sel) {
+  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  const s = sel.schedule;
+  const sc = sel.scorecard;
+  const portalUrl = `${window.location.origin}/?token=${encodeURIComponent(s.접속토큰)}`;
+  const preDetails = [];
+  Object.values(sc.section_details || {}).forEach(arr => {
+    arr.forEach(it => { if (it.stage === 'PRE_DOC') preDetails.push(it); });
+  });
+
+  const isWaitingInvite = !s.초기안내발송일시;
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">
+            [${esc(s.업체명)}] 사전 서류 AI 검증 &amp; 메일 통제
+            ${statusBadgeHtml(s.진행상태)}
+          </div>
+          <div style="font-size:12.5px; color:var(--muted); margin-top:3px;">
+            방문예정: <b>${esc(s.방문예정일)}</b> | 제출기한: <b>${esc(s.서류제출기한)}</b> | 수신: ${esc(s.담당자이메일)}
+            ${s.초기안내발송일시 ? ` | 초기발송: ${esc(s.초기안내발송일시)}` : ' | <b style="color:#DC2626;">아직 안내 메일 발송 전입니다</b>'}
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <select class="form-select" style="width:210px; font-weight:800;" onchange="switchAdminTab('predoc', this.value)">
+            ${ADMIN_VISITS.map(v => `<option value="${esc(v.schedule.방문ID)}" ${v.schedule.방문ID === s.방문ID ? 'selected' : ''}>${esc(v.schedule.업체명)} (${esc(v.schedule.방문예정일)})</option>`).join('')}
+          </select>
+          <button class="btn btn-sm" onclick="navigator.clipboard.writeText('${esc(portalUrl)}'); showToast('업체 사전제출 포털 링크가 복사되었습니다.');">🔗 포털링크 복사</button>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; padding:12px; background:#F8FAFC; border-radius:10px; border:1px solid var(--border-soft); margin-bottom:16px;">
+        <button class="btn ${isWaitingInvite ? 'btn-primary' : ''}" onclick="triggerAdminMail('${esc(s.방문ID)}', 'INIT_INVITE')">
+          📧 ${isWaitingInvite ? '초기 안내 메일 발송 (점검 개시)' : '초기 안내 메일 재발송'}
+        </button>
+        <button class="btn" onclick="triggerAdminMail('${esc(s.방문ID)}', 'REMIND')">
+          ⏰ 미제출 리마인드(독촉) 발송
+        </button>
+        <button class="btn btn-warn" onclick="triggerAdminMail('${esc(s.방문ID)}', 'SUPPLEMENT_REQ')">
+          ⚠️ 미비·불일치 서류 보완요청 발송 (${sc.alert_cnt}건)
+        </button>
+        <button class="btn btn-ok" style="margin-left:auto;" onclick="switchAdminTab('onsite', '${esc(s.방문ID)}')">
+          📸 현장 방문 점검 모드로 이동 ›
+        </button>
+      </div>
+
+      ${preDetails.map((it, idx) => {
+        const log = it.log || {};
+        const hasLog = Boolean(log.항목ID);
+        const code = log.AI판정코드 || '';
+        const stCls = !hasLog ? '' : (code === 'PASS' ? 'st-pass' : (code === 'WARN_PARTIAL' ? 'st-warn' : 'st-err'));
+        const curNote = log.관리자확정지적문구 || log.보고서지적문구 || '';
+
+        return `
+          <div class="doc-item-card ${stCls}">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <strong>${idx + 1}. ${esc(it.title)}</strong>
+                <span style="font-size:12px; color:var(--muted); margin-left:6px;">(배점 ${it.max}점 / 현재 반영 ${it.earned}점)</span>
+                ${hasLog ? aiAlertBadgeHtml(code, log.AI알람배지) : '<span class="badge b-gray">미제출</span>'}
+              </div>
+              ${hasLog && log.드라이브뷰어URL ? `<a href="${esc(log.드라이브뷰어URL)}" target="_blank" class="btn btn-sm">📄 제출파일 열람 (${esc(log.파일명)}) ↗</a>` : ''}
+            </div>
+
+            ${hasLog ? `
+              <div style="margin-top:8px; font-size:13px; color:var(--sub);">
+                • <b>AI 판독 사유 (인식날짜: ${esc(log.문서확인일자 || '-')} / ${esc(log.제출회차 || '1')}차 제출):</b> ${esc(log.AI판독사유)}
+              </div>
+              ${log['1차결함이력'] ? `<div style="margin-top:4px; font-size:12px; color:#B45309; font-weight:700;">• 보존된 1차 결함 이력: ${esc(log['1차결함이력'])}</div>` : ''}
+              <div style="margin-top:10px; display:grid; grid-template-columns:130px 1fr auto; gap:8px; align-items:center;">
+                <select class="form-select" id="ov_sc_${esc(it.item_id)}" style="padding:6px 8px; font-size:12.5px;">
+                  <option value="${it.max}" ${Number(it.earned) === Number(it.max) ? 'selected' : ''}>만점 (${it.max}점)</option>
+                  <option value="${Math.round(it.max * 0.5)}" ${Number(it.earned) === Math.round(it.max * 0.5) ? 'selected' : ''}>부분감점 (${Math.round(it.max * 0.5)}점)</option>
+                  <option value="0" ${Number(it.earned) === 0 ? 'selected' : ''}>부적합 (0점)</option>
+                </select>
+                <input type="text" class="form-input" id="ov_nt_${esc(it.item_id)}" style="padding:6px 10px; font-size:12.5px;"
+                  value="${esc(curNote)}" placeholder="감점 확정 시 최종 보고서 '개선요청'란에 들어갈 지적 문구" />
+                <button class="btn btn-sm btn-primary" onclick="saveAdminDocOverride('${esc(s.방문ID)}', '${esc(it.item_id)}')">점수·지적 확정</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+async function triggerAdminMail(visitId, mailType) {
+  const labelMap = {
+    INIT_INVITE: '초기 사전점검 안내 메일을 발송하고 점검을 개시하시겠습니까?',
+    REMIND: '미제출 리마인드 독촉 메일을 즉시 발송하시겠습니까?',
+    SUPPLEMENT_REQ: 'AI가 감지한 미비·불일치·기한경과 항목에 대해 보완 요청 메일을 발송하시겠습니까?',
+    CAR_REQ: '협력업체에 방문점검 지적사항 개선대책(CAR) 회신 요청 메일을 발송하시겠습니까?'
+  };
+  if (!confirm(labelMap[mailType] || '메일을 발송하시겠습니까?')) return;
+  try {
+    showToast('메일을 발송하고 있습니다...');
+    const res = await apiFetch('/api/admin/send-mail', {
+      method: 'POST',
+      body: JSON.stringify({ visit_id: visitId, mail_type: mailType })
+    });
+    await loadAdminDashboard();
+    showToast(res.message);
+  } catch (e) {
+    alert('메일 발송 오류: ' + e.message);
+  }
+}
+
+async function saveAdminDocOverride(visitId, itemId) {
+  const scVal = Number(document.getElementById(`ov_sc_${itemId}`).value);
+  const ntVal = document.getElementById(`ov_nt_${itemId}`).value.trim();
+  try {
+    const res = await apiFetch('/api/admin/doc/override', {
+      method: 'POST',
+      body: JSON.stringify({ visit_id: visitId, item_id: itemId, override_score: scVal, override_note: ntVal })
+    });
+    await loadAdminDashboard();
+    showToast(res.message);
+  } catch (e) {
+    alert('반영 실패: ' + e.message);
+  }
+}
+
+// ------------------------------------------------------------------------------
+// [관리자 탭 4] 현장 모바일 촬영 · 한 줄 메모 · 인터뷰 마감 (수기 엑셀 Zero)
+// ------------------------------------------------------------------------------
+function renderAdminOnSiteTab(sel) {
+  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  const s = sel.schedule;
+  const sc = sel.scorecard;
+  const siteItems = [];
+  Object.values(sc.section_details || {}).forEach(arr => {
+    arr.forEach(it => { if (it.stage === 'ON_SITE') siteItems.push(it); });
+  });
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">📸 [${esc(s.업체명)}] 현장 라운딩 사진 촬영 &amp; 핵심 인터뷰</div>
+          <div style="font-size:12.5px; color:var(--muted);">현장에서는 사진과 짧은 키워드 메모만 남기세요. 마감 시 AI가 보고서 문장과 표지 종합의견으로 자동 완성합니다.</div>
+        </div>
+        <select class="form-select" style="width:210px; font-weight:800;" onchange="switchAdminTab('onsite', this.value)">
+          ${ADMIN_VISITS.map(v => `<option value="${esc(v.schedule.방문ID)}" ${v.schedule.방문ID === s.방문ID ? 'selected' : ''}>${esc(v.schedule.업체명)}</option>`).join('')}
+        </select>
+      </div>
+
+      ${siteItems.map((it, idx) => {
+        const log = it.log || {};
+        const savedUrls = (log.근거사진URL목록 || '').split(',').filter(Boolean);
+        const pendingPhotos = ONSITE_NEW_PHOTOS[it.item_id] || [];
+        const secObj = (META_CONFIG.sections || []).find(x => x.code === it.section) || {};
+
+        return `
+          <div class="doc-item-card ${it.earned < it.max ? 'st-err' : 'st-pass'}">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+              <div style="flex:1; min-width:220px;">
+                <span class="badge b-gray">${esc(secObj.short_name || it.section)}</span>
+                <strong style="font-size:15px; color:var(--navy); margin-left:4px;">${idx + 1}. ${esc(it.title)}</strong>
+                <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">${esc(it.guide)}</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <select class="form-select onsite-score-sel" data-iid="${esc(it.item_id)}" style="width:140px; font-weight:800;">
+                  <option value="${it.max}" ${Number(it.earned) === Number(it.max) ? 'selected' : ''}>적합 (${it.max}점)</option>
+                  <option value="${Math.round(it.max * 0.5)}" ${Number(it.earned) === Math.round(it.max * 0.5) ? 'selected' : ''}>일부미흡 (${Math.round(it.max * 0.5)}점)</option>
+                  <option value="0" ${Number(it.earned) === 0 ? 'selected' : ''}>부적합 (0점)</option>
+                </select>
+                <label class="btn btn-primary" style="cursor:pointer;">
+                  <span>📷 사진 촬영/첨부</span>
+                  <input type="file" accept="image/*" capture="environment" multiple style="display:none;"
+                    onchange="handleOnsitePhotoCapture('${esc(it.item_id)}', this)" />
+                </label>
+              </div>
+            </div>
+
+            <input type="text" class="form-input onsite-memo-inp" data-iid="${esc(it.item_id)}"
+              value="${esc(log.현장간편메모 || log.보고서정식지적문구 || '')}"
+              placeholder="한 줄 현장 메모 (예: 계량실 집진기 분진 청소 미흡, 에어컨 곰팡이 확인)" />
+
+            <div class="thumb-grid" id="onsite_thumbs_${esc(it.item_id)}">
+              ${savedUrls.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" class="thumb-img" title="저장된 현장사진" /></a>`).join('')}
+              ${pendingPhotos.map(p => `<img src="${esc(p.base64_data)}" class="thumb-img" style="border:2px solid #2563EB;" title="업로드 대기 새 사진" />`).join('')}
+            </div>
+          </div>
+        `;
+      }).join('')}
+
+      <div class="card" style="background:#F8FAFC; margin-top:16px;">
+        <div style="font-weight:800; color:var(--navy); margin-bottom:8px;">💬 현장 담당자 인터뷰 &amp; 주요 특이사항 메모 (표지 '종합의견' 자동 구성용)</div>
+        <textarea id="onsite_interview_memo" class="form-textarea" style="min-height:110px;"
+          placeholder="예: 1. 원지 제조사 변경 테스트 완료하여 7월 본품 적용\n2. CCP-1B 살균 85℃ 10분, 금속검출기 Fe 1.5mm 정상 작동 확인\n3. 전반적인 전산 ERP 수불관리 우수">${esc(s.종합의견 || '')}</textarea>
+
+        <label class="switch-row" style="margin-top:12px; background:#FEF2F2; border-color:#FCA5A5; cursor:pointer;">
+          <span style="color:#991B1B; font-weight:800;">🚨 중대 법적 위반(식중독균 검출 · 무허가 · 중대 행정처분)으로 인한 [자동부적합] 판정 적용</span>
+          <input type="checkbox" id="onsite_autofail_chk" ${sc.auto_fail ? 'checked' : ''} />
+        </label>
+
+        <div style="margin-top:16px; display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+          <button type="button" class="btn" onclick="submitOnsiteInspection('${esc(s.방문ID)}', false)">💾 문구 유지 그대로 저장</button>
+          <button type="button" class="btn btn-ok btn-lg" onclick="submitOnsiteInspection('${esc(s.방문ID)}', true)">
+            ✨ AI 보고서 문장 다듬기 &amp; 현장점검 최종 마감
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function handleOnsitePhotoCapture(itemId, fileInput) {
+  const files = Array.from(fileInput.files || []);
+  if (!files.length) return;
+  if (!ONSITE_NEW_PHOTOS[itemId]) ONSITE_NEW_PHOTOS[itemId] = [];
+
+  for (const f of files) {
+    try {
+      const opt = await fileToOptimizedBase64(f);
+      ONSITE_NEW_PHOTOS[itemId].push({
+        file_name: opt.name,
+        mime_type: opt.mime,
+        base64_data: opt.base64
+      });
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+  fileInput.value = '';
+
+  const scoreSel = document.querySelector(`.onsite-score-sel[data-iid="${itemId}"]`);
+  const curMemos = {};
+  document.querySelectorAll('.onsite-memo-inp').forEach(inp => { curMemos[inp.getAttribute('data-iid')] = inp.value; });
+  const curScores = {};
+  document.querySelectorAll('.onsite-score-sel').forEach(sel => { curScores[sel.getAttribute('data-iid')] = sel.value; });
+  const curInterview = (document.getElementById('onsite_interview_memo') || {}).value || '';
+
+  renderAdminMain();
+  Object.entries(curMemos).forEach(([k, v]) => {
+    const el = document.querySelector(`.onsite-memo-inp[data-iid="${k}"]`);
+    if (el) el.value = v;
+  });
+  Object.entries(curScores).forEach(([k, v]) => {
+    const el = document.querySelector(`.onsite-score-sel[data-iid="${k}"]`);
+    if (el) el.value = v;
+  });
+  const intEl = document.getElementById('onsite_interview_memo');
+  if (intEl) intEl.value = curInterview;
+  showToast(`사진 ${files.length}장이 첨부 대기열에 추가되었습니다.`);
+}
+
+async function submitOnsiteInspection(visitId, runAiPolish) {
+  const itemsPayload = [];
+  document.querySelectorAll('.onsite-score-sel').forEach(selEl => {
+    const iid = selEl.getAttribute('data-iid');
+    const memoEl = document.querySelector(`.onsite-memo-inp[data-iid="${iid}"]`);
+    const memoVal = memoEl ? memoEl.value.trim() : '';
+    itemsPayload.push({
+      item_id: iid,
+      earned_score: Number(selEl.value),
+      memo: memoVal,
+      formal_note: memoVal,
+      new_photos: ONSITE_NEW_PHOTOS[iid] || []
+    });
+  });
+
+  const autoFail = document.getElementById('onsite_autofail_chk').checked;
+  const interviewMemo = document.getElementById('onsite_interview_memo').value.trim();
+
+  try {
+    showToast('⏳ 현장 사진 드라이브 업로드 및 AI 종합의견·보고서를 생성하고 있습니다...', 8000);
+    const res = await apiFetch('/api/admin/onsite/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        visit_id: visitId,
+        items: itemsPayload,
+        auto_fail: autoFail,
+        interview_memo: interviewMemo,
+        run_ai_polish: runAiPolish
+      })
+    });
+    ONSITE_NEW_PHOTOS = {};
+    await loadAdminDashboard();
+    switchAdminTab('report', visitId);
+    showToast(res.message, 4500);
+  } catch (e) {
+    alert('현장점검 마감 오류: ' + e.message);
+  }
+}
+
+// ------------------------------------------------------------------------------
+// [관리자 탭 5] 연세포털 전자결재 표 원클릭 복사 + 사진 삽입 엑셀(.xlsx) & PDF
+// ------------------------------------------------------------------------------
+function buildApprovalTablePureHtml(sel) {
+  const s = sel.schedule;
+  const p = sel.profile || {};
+  const sc = sel.scorecard;
+  const ss = sc.section_scores || {};
+  const fmtPct = (code) => (ss[code] !== null && ss[code] !== undefined) ? `${Math.round(ss[code])}%` : '-';
+  const gradeTxt = sc.auto_fail ? '(자동부적합)' : `${sc.grade}등급`;
+  const opinionHtml = esc(s.종합의견 || '1. 사전 제출 서류 및 현장 위생·공정 관리 상태 전반적으로 양호함.').replace(/\n/g, '<br>');
+
+  const tdLbl = 'border:1px solid #334155; padding:8px 10px; background:#F1F5F9; font-weight:700; text-align:center; width:15%; font-size:13px; color:#0F172A;';
+  const tdVal = 'border:1px solid #334155; padding:8px 10px; background:#FFFFFF; text-align:center; width:35%; font-size:13px; color:#0F172A;';
+  const thSec = 'border:1px solid #334155; padding:8px 10px; background:#D9E1F2; font-weight:800; text-align:center; font-size:13.5px; color:#0F172A;';
+
+  return `
+<div style="font-family:'Malgun Gothic',Pretendard,sans-serif; max-width:820px; color:#0F172A;">
+  <h2 style="text-align:center; font-size:22px; font-weight:900; margin:0 0 14px 0; letter-spacing:0.5px;">협력업체 방문 점검 보고서</h2>
+  <table style="width:100%; border-collapse:collapse; border:2px solid #0F172A; table-layout:fixed;">
+    <tbody>
+      <tr><td colspan="4" style="${thSec}">점검 현황</td></tr>
+      <tr>
+        <td style="${tdLbl}">평가일</td><td style="${tdVal}">${esc(s.방문예정일 || '-')}</td>
+        <td style="${tdLbl}">평가자</td><td style="${tdVal}">${esc(s.평가자 || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">협력사명</td><td style="${tdVal}"><b>${esc(s.업체명 || '-')}</b></td>
+        <td style="${tdLbl}">점검 목적</td><td style="${tdVal}">${esc(s.점검목적 || '정기심사')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">공장 주소</td><td style="${tdVal}">${esc(p.factory_address || '-')}</td>
+        <td style="${tdLbl}">Tel/Fax</td><td style="${tdVal}">${esc(p.tel_fax || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">대표자명</td><td style="${tdVal}">${esc(p.ceo_name || '-')}</td>
+        <td style="${tdLbl}">Audit 관계자</td><td style="${tdVal}">${esc(p.audit_attendees || '-')}</td>
+      </tr>
+
+      <tr><td colspan="4" style="${thSec}">점검 결과</td></tr>
+      <tr>
+        <td style="${tdLbl}">법규관리</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC1')}</td>
+        <td style="${tdLbl}">위생관리</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC4')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">HACCP</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC2')}</td>
+        <td style="${tdLbl}">검사관리</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC5')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">작업장 관리</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC3')}</td>
+        <td style="${tdLbl}">품질시스템</td><td style="${tdVal} font-weight:800;">${fmtPct('SEC6')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">종합 점수</td>
+        <td colspan="3" style="border:1px solid #334155; padding:9px 10px; background:#FFFFFF; text-align:center; font-size:15px; font-weight:900; color:${sc.auto_fail ? '#B91C1C' : '#002659'};">
+          ${Math.round(sc.avg_pct)}% (${esc(gradeTxt)})
+        </td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">등급 기준</td>
+        <td colspan="3" style="border:1px solid #334155; padding:7px 10px; background:#FFFFFF; text-align:center; font-size:12.5px;">
+          ${esc(META_CONFIG.grade_criteria || 'A : 85% 이상, B : 80~84%, C : 70~79%, D : 69점 이하')}
+        </td>
+      </tr>
+
+      <tr><td colspan="4" style="${thSec}">협력회사 주요 정보</td></tr>
+      <tr>
+        <td style="${tdLbl}">영업현황</td><td style="${tdVal}">${esc(p.annual_sales || '-')}</td>
+        <td style="${tdLbl}">공급 제품</td><td style="${tdVal}">${esc(p.supplied_items || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">OEM(ODM)</td><td style="${tdVal}">${esc(p.biz_category || '-')}</td>
+        <td style="${tdLbl}">제품 유형</td><td style="${tdVal}">${esc(p.product_type || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">종업원수</td><td style="${tdVal}">${esc(p.employee_count || '-')}</td>
+        <td style="${tdLbl}">주요 거래처</td><td style="${tdVal}">${esc(p.major_clients || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">담당자명</td><td style="${tdVal}">${esc(p.manager_name || '-')}</td>
+        <td style="${tdLbl}">이메일</td><td style="${tdVal}">${esc(p.manager_email || s.담당자이메일 || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">직책/부서</td><td style="${tdVal}">${esc(p.manager_dept || '-')}</td>
+        <td style="${tdLbl}">연락처(HP)</td><td style="${tdVal}">${esc(p.manager_phone || '-')}</td>
+      </tr>
+      <tr>
+        <td style="${tdLbl}">대외인증</td><td style="${tdVal}">${esc(p.certifications || '-')}</td>
+        <td style="${tdLbl}">사용 용수</td><td style="${tdVal}">${esc(p.water_source || '-')}</td>
+      </tr>
+
+      <tr><td colspan="4" style="${thSec}">종합의견</td></tr>
+      <tr>
+        <td colspan="4" style="border:1px solid #334155; padding:14px 16px; background:#FFFFFF; text-align:left; font-size:13.5px; line-height:1.65;">
+          ${opinionHtml}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>`.trim();
+}
+
+function renderAdminReportTab(sel) {
+  if (!sel) return `<div class="card">선택된 방문점검 일정이 없습니다.</div>`;
+  const s = sel.schedule;
+  const sc = sel.scorecard;
+  const docTitle = `${s.업체명} 협력업체 방문점검 결과`;
+  const excelUrl = `/api/admin/report/excel?visit_id=${encodeURIComponent(s.방문ID)}&pw=${encodeURIComponent(ADMIN_PW)}`;
+  const carUrl = `${window.location.origin}/?token=${encodeURIComponent(s.접속토큰)}&mode=car`;
+
+  return `
+    <div class="card no-print">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">📑 연세포털 전자결재 상신 &amp; 첨부용 보고서 출력</div>
+          <div style="font-size:12.5px; color:var(--muted);">1) [결재 본문 복사] 클릭 → 연세포털 전자결재 본문에 붙여넣기(Ctrl+V) &nbsp;|&nbsp; 2) [사진 삽입 엑셀 다운로드] 후 결재 첨부파일로 등록</div>
+        </div>
+        <select class="form-select" style="width:210px; font-weight:800;" onchange="switchAdminTab('report', this.value)">
+          ${ADMIN_VISITS.map(v => `<option value="${esc(v.schedule.방문ID)}" ${v.schedule.방문ID === s.방문ID ? 'selected' : ''}>${esc(v.schedule.업체명)}</option>`).join('')}
+        </select>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+        <button type="button" class="btn" onclick="navigator.clipboard.writeText('${esc(docTitle)}'); showToast('결재 제목이 복사되었습니다: ${esc(docTitle)}');">
+          📌 결재 제목 복사 (${esc(docTitle)})
+        </button>
+        <button type="button" class="btn btn-primary" onclick="copyApprovalRichHtml()">
+          📋 연세포털 결재 본문 복사 (표 서식 100% 유지)
+        </button>
+        <a href="${esc(excelUrl)}" class="btn btn-ok">
+          📊 사진 삽입 엑셀(.xlsx) 보고서 다운로드
+        </a>
+        <button type="button" class="btn" onclick="window.print()">
+          🖨️ PDF 인쇄 / 저장
+        </button>
+        <button type="button" class="btn btn-warn" style="margin-left:auto;" onclick="triggerAdminMail('${esc(s.방문ID)}', 'CAR_REQ')">
+          📨 업체 개선대책(CAR) 회신요청 발송
+        </button>
+        <button type="button" class="btn btn-sm" onclick="navigator.clipboard.writeText('${esc(carUrl)}'); showToast('CAR 회신 링크가 복사되었습니다.');">
+          🔗 CAR링크
+        </button>
+      </div>
+
+      <div class="form-group">
+        <label class="form-lbl">표지 '종합의견' 빠른 문구 수정 (수정 후 저장 시 아래 결재 표와 엑셀에 즉시 반영)</label>
+        <div style="display:flex; gap:8px;">
+          <textarea id="rep_opinion_edit" class="form-textarea" style="min-height:82px;">${esc(s.종합의견 || '')}</textarea>
+          <button type="button" class="btn btn-primary" style="height:auto;" onclick="saveQuickOpinion('${esc(s.방문ID)}')">문구 저장</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="approval-preview-wrap" id="approvalRichContainer">
+      ${buildApprovalTablePureHtml(sel)}
+    </div>
+
+    ${sc.deductions.length > 0 ? `
+      <div class="card" style="margin-top:16px;">
+        <div class="card-hdr">
+          <div class="card-title">세부 지적사항 및 개선대책(CAR) 회신 현황 (${sc.deductions.length}건)</div>
+        </div>
+        <div class="tbl-wrap">
+          <table class="std-tbl">
+            <thead>
+              <tr><th>구분</th><th>항목명</th><th>득점/배점</th><th>개선요청 (지적사항)</th><th>업체 개선조치 회신</th></tr>
+            </thead>
+            <tbody>
+              ${sc.deductions.map(d => `
+                <tr>
+                  <td><span class="badge ${d.stage === 'PRE_DOC' ? 'b-info' : 'b-warn'}">${d.stage === 'PRE_DOC' ? '사전서류' : '현장점검'}</span></td>
+                  <td style="text-align:left; font-weight:800;">${esc(d.title)}</td>
+                  <td><b>${d.earned} / ${d.max}</b></td>
+                  <td style="text-align:left; white-space:pre-line;">${esc(d.note)}</td>
+                  <td style="text-align:left; white-space:pre-line;">
+                    ${d.car_action ? `<b>${esc(d.car_action)}</b><br><span style="font-size:11.5px; color:var(--ok-fg);">완료일: ${esc(d.car_date)}</span>` : '<span style="color:var(--muted);">회신 대기</span>'}
+                    ${d.car_photo_url ? ` <a href="${esc(d.car_photo_url)}" target="_blank" style="font-size:12px; font-weight:800; color:var(--mid);">[개선사진↗]</a>` : ''}
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+async function saveQuickOpinion(visitId) {
+  const txt = document.getElementById('rep_opinion_edit').value.trim();
+  try {
+    await apiFetch('/api/admin/schedule/update', {
+      method: 'POST',
+      body: JSON.stringify({ visit_id: visitId, overall_opinion: txt })
+    });
+    await loadAdminDashboard();
+    showToast('종합의견이 수정 반영되었습니다.');
+  } catch (e) {
+    alert('저장 실패: ' + e.message);
+  }
+}
+
+async function copyApprovalRichHtml() {
+  const sel = getSelectedVisitPack();
+  if (!sel) return;
+  const htmlStr = buildApprovalTablePureHtml(sel);
+  const container = document.getElementById('approvalRichContainer');
+  const plainStr = container ? container.innerText : htmlStr;
+
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      const item = new ClipboardItem({
+        'text/html': new Blob([htmlStr], { type: 'text/html' }),
+        'text/plain': new Blob([plainStr], { type: 'text/plain' })
+      });
+      await navigator.clipboard.write([item]);
+      showToast('✅ 결재 기안문 표가 서식 그대로 복사되었습니다! 연세포털 본문에 Ctrl+V 로 붙여넣으세요.');
+      return;
+    }
+  } catch (_err) {
+    // 브라우저 권한 정책으로 ClipboardItem 실패 시 DOM 선택 복사로 폴백
+  }
+
+  if (container) {
+    const range = document.createRange();
+    range.selectNodeContents(container);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand('copy');
+    selection.removeAllRanges();
+    showToast('✅ 결재 기안문 표가 복사되었습니다! 연세포털 본문에 Ctrl+V 로 붙여넣으세요.');
+  }
+}
+</script>
+</body>
+</html>
