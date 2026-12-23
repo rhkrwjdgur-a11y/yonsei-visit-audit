@@ -9,11 +9,11 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.py"
+      "destination": "/api/index.py?__vc_path=/api/$1"
     },
     {
-      "source": "/(.*)",
-      "destination": "/api/index.py"
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
     }
   ]
 }
