@@ -3115,13 +3115,14 @@ def api_admin_instant_upload_photo(body: AdminInstantPhotoUploadPayload, _adm: b
                     "업로드일시": now_s,
                 })
             save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
+            onsite_only = [f for f in cur_files if str(f.get("file_name", "")).startswith("현장촬영_")]
             return {
                 "ok": True,
                 "file_id": up_p["file_id"],
                 "photo_url": up_p["direct_url"],
                 "view_url": up_p["view_url"],
-                "all_urls": [f["direct_url"] for f in cur_files],
-                "all_fids": [f["file_id"] for f in cur_files],
+                "all_urls": [f["direct_url"] for f in onsite_only],
+                "all_fids": [f["file_id"] for f in onsite_only],
             }
         else:
             raw_s = api_call_with_retry(tabs["site"].get_all_values)
@@ -3187,13 +3188,14 @@ def api_admin_instant_delete_photo(body: AdminInstantPhotoDeletePayload, _adm: b
                 if (not target_fid or f.get("file_id") != target_fid)
                 and (not target_url or f.get("direct_url") != target_url)
             ]
-            packed = pack_multi_files_to_doc_fields(rem)
+                        packed = pack_multi_files_to_doc_fields(rem)
             d_exist.update(packed)
             save_records_to_ws(tabs["docs"], DOC_LOG_COLS, d_list, prev_row_cnt=len(raw_d))
+            onsite_rem = [f for f in rem if str(f.get("file_name", "")).startswith("현장촬영_")]
             return {
                 "ok": True,
-                "all_urls": [f["direct_url"] for f in rem],
-                "all_fids": [f["file_id"] for f in rem],
+                "all_urls": [f["direct_url"] for f in onsite_rem],
+                "all_fids": [f["file_id"] for f in onsite_rem],
             }
         else:
             raw_s = api_call_with_retry(tabs["site"].get_all_values)
@@ -3262,7 +3264,18 @@ def api_admin_save_onsite(body: OnsiteSavePayload, _adm: bool = Depends(verify_a
             if resolution == "KEEP" and p_new_photos:
                 resolution = "PASS"
             if resolution == "KEEP":
+                dkey_keep = f"{body.visit_id}|{piid}"
+                d_keep = next((r for r in doc_list if r.get("로그키") == dkey_keep), None)
+                if d_keep and pmemo:
+                    is_rec_keep = d_keep.get("감점확정여부", "").strip().upper() == "RECOMMEND"
+                    upd_note = (pmemo if pmemo.startswith("[점수 미반영]") else f"[점수 미반영] {pmemo}") if is_rec_keep else pmemo
+                    if d_keep.get("관리자확정지적문구") != upd_note:
+                        d_keep["관리자확정지적문구"] = upd_note
+                        if d_keep.get("감점확정여부") != "NA":
+                            d_keep["보고서지적문구"] = upd_note
+                        docs_modified = True
                 continue
+
 
             docs_modified = True
             dkey = f"{body.visit_id}|{piid}"
