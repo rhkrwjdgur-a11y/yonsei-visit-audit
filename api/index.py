@@ -2841,7 +2841,7 @@ def api_partner_upload_doc(body: PartnerDocUploadPayload):
         else:
             doc_list.append(new_doc_row)
 
-                save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
+        save_records_to_ws(tabs["docs"], DOC_LOG_COLS, doc_list, prev_row_cnt=len(raw_docs))
 
     return {"ok": True, "doc_log": sanitize_doc_log_for_partner(new_doc_row)}
 
